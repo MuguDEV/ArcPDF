@@ -9,6 +9,7 @@ import '../pdf/domain/pdf_file_item.dart';
 import '../pdf/application/pdf_library_controller.dart';
 import 'dart:convert';
 import 'dart:typed_data';
+import '../home_widgets/home_widget_service.dart';
 import 'vault_init_exception.dart';
 
 // New vault files carry their own random IV. Files written by older versions
@@ -273,6 +274,13 @@ class VaultController extends StateNotifier<VaultState> {
         return false;
       }
 
+      if (Platform.isAndroid) {
+        try {
+          await _ref.read(homeWidgetServiceProvider).removeDocument(item.path);
+        } catch (_) {
+          // A widget failure must not change the result of moving a PDF.
+        }
+      }
       // Ignore errors updating the ref since we might not be within a widget tree in test
       try {
         _ref.read(pdfLibraryControllerProvider.notifier).refresh();

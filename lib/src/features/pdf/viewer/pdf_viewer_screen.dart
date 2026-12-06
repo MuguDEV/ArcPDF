@@ -13,6 +13,7 @@ import 'package:flutter/rendering.dart';
 
 import 'package:flutter/scheduler.dart';
 import '../../../core/utils/logger.dart';
+import '../../home_widgets/home_widget_service.dart';
 import '../application/pdf_error_handler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -204,6 +205,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
         _installSpeechHandler();
         _syncSystemUi();
         _startReadingTimer();
+        if (_progressWritable) _recordWidgetOpen();
         _scheduleHide();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _notifyTabSwipeEligibility();
@@ -474,13 +476,22 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     // Persist the normalized page/count even if it matches the displayed page.
     // Inactive preloaded tabs must not overwrite a checkpoint before selection.
     _progressWritable = widget.isActive && _routeVisible && _appActive;
-    if (_progressWritable) _flushProgress();
+    if (_progressWritable) {
+      _flushProgress();
+      _recordWidgetOpen();
+    }
     _logReader('ready', fields: {
       'pages': _pageCount,
       'elapsedMs': _openStopwatch.elapsedMilliseconds,
     });
     _onPdfViewerChanged();
     _scheduleHide();
+  }
+
+  void _recordWidgetOpen() {
+    if (Platform.isAndroid) {
+      unawaited(ref.read(homeWidgetServiceProvider).recordOpened(widget.item));
+    }
   }
 
   void _syncSystemUi() {

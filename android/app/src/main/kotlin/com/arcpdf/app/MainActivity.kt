@@ -26,10 +26,71 @@ class MainActivity : FlutterFragmentActivity() {
     private var readerSpeech: TextToSpeech? = null
     private var readerSpeechChannel: MethodChannel? = null
     private var ocrModuleChannel: OcrModuleChannel? = null
+    private var homeWidgetChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        homeWidgetChannel = MethodChannel(messenger, PdfWidgets.CHANNEL).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "takeOpenPath" -> {
+                            val current = intent
+                            val path = PdfWidgets.openPath(this, current)
+                            if (current.action == PdfWidgets.OPEN_ACTION) {
+                                setIntent(Intent(this, MainActivity::class.java))
+                            }
+                            result.success(path)
+                        }
+                        "isHidden" -> result.success(PdfWidgets.isHidden(this))
+                        "setHidden" -> {
+                            PdfWidgets.setHidden(this, call.arguments == true)
+                            result.success(null)
+                        }
+                        "updateLatest" -> result.success(PdfWidgets.updateLatest(
+                            this,
+                            call.argument<String>("path"),
+                            call.argument<Int>("page") ?: 1,
+                        ))
+                        "updateThumbnail" -> {
+                            val path = call.argument<String>("path")
+                            val version = call.argument<String>("version")
+                            val bytes = call.argument<ByteArray>("bytes")
+                            if (path != null && version != null && bytes != null) {
+                                PdfWidgets.updateThumbnail(this, path, version, bytes)
+                            }
+                            result.success(null)
+                        }
+                        "removeDocument" -> {
+                            (call.arguments as? String)?.let { PdfWidgets.removeDocument(this, it) }
+                            result.success(null)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (_: java.io.IOException) {
+                    result.error("widget_storage", "Widget data could not be written", null)
+                }
+            }
+        }
+        MethodChannel(
+            messenger,
+            "com.arcpdf.app/widget_library",
+            io.flutter.plugin.common.StandardMethodCodec.INSTANCE,
+            messenger.makeBackgroundTaskQueue(),
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "writeLibrary") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            try {
+                PdfWidgets.writeLibrary(applicationContext, call.arguments<List<String>>().orEmpty())
+                runOnUiThread { PdfWidgets.refreshPins(this) }
+                result.success(null)
+            } catch (_: java.io.IOException) {
+                result.error("widget_storage", "Widget library could not be written", null)
+            }
+        }
         ReflowOcrChannel.register(this, messenger)
         ocrModuleChannel?.dispose()
         ocrModuleChannel = OcrModuleChannel(this, messenger)
@@ -163,7 +224,17 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == PdfWidgets.OPEN_ACTION) {
+            setIntent(intent)
+            homeWidgetChannel?.invokeMethod("openRequested", null)
+        }
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        homeWidgetChannel?.setMethodCallHandler(null)
+        homeWidgetChannel = null
         ReflowOcrChannel.unregister(flutterEngine.dartExecutor.binaryMessenger)
         ocrModuleChannel?.dispose()
         ocrModuleChannel = null

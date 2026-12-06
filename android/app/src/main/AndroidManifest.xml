@@ -56,6 +56,34 @@
                 <data android:mimeType="application/pdf" />
             </intent-filter>
         </activity>
+        <receiver
+            android:name=".ContinueReadingWidget"
+            android:exported="false"
+            android:label="@string/widget_continue">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/arcpdf_continue_widget" />
+        </receiver>
+        <receiver
+            android:name=".PinnedPdfWidget"
+            android:exported="false"
+            android:label="@string/widget_pinned">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/arcpdf_pinned_widget" />
+        </receiver>
+        <activity
+            android:name=".PinnedPdfConfigurationActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

@@ -1,5 +1,6 @@
 import 'package:arcpdf/src/shared/theme/arc_icons.dart';
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
@@ -20,6 +21,7 @@ import '../../shared/widgets/glass_app_bar.dart';
 import '../../shared/theme/arc_colors.dart';
 import '../../shared/theme/arc_theme.dart';
 import '../backup/backup_sheet.dart';
+import '../home_widgets/home_widget_service.dart';
 import '../pdf/data/ocr_module_controller.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -605,6 +607,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
         ],
       ),
+      if (Platform.isAndroid)
+        _Group(
+          id: 'home_widgets',
+          title: 'Home-screen widgets',
+          entries: [
+            _Entry(
+              title: 'Hide document names and thumbnails',
+              keywords: 'widget launcher privacy pinned continue reading',
+              child: SwitchListTile(
+                title: const Text('Hide document names and thumbnails'),
+                subtitle: const Text('Hide PDF details on the home screen'),
+                value: ref.watch(hideWidgetDetailsProvider).valueOrNull ?? false,
+                onChanged: (value) async {
+                  await ref.read(homeWidgetServiceProvider).setHidden(value);
+                  if (mounted) ref.invalidate(hideWidgetDetailsProvider);
+                },
+              ),
+            ),
+          ],
+        ),
       _Group(
         id: 'data',
         title: 'Data & support',

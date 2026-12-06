@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
+import '../home_widgets/home_widget_service.dart';
 import '../pdf/application/pdf_library_controller.dart';
 import '../pdf/domain/pdf_file_item.dart';
 import '../pdf/viewer/pdf_viewer_screen.dart';
@@ -59,6 +60,19 @@ class IntentService {
       debugPrint('Incoming file stream is unavailable.');
     }
     unawaited(_loadInitialMedia(receiver));
+    if (Platform.isAndroid) {
+      HomeWidgetService.channel.setMethodCallHandler((call) async {
+        if (call.method == 'openRequested') await _openWidgetPdf();
+      });
+      unawaited(_openWidgetPdf());
+    }
+  }
+
+  Future<void> _openWidgetPdf() async {
+    if (_disposed) return;
+    final path = await ref.read(homeWidgetServiceProvider).takeOpenPath();
+    if (_disposed || path == null) return;
+    _queuePaths([path]);
   }
 
   Future<void> _loadInitialMedia(ReceiveSharingIntent receiver) async {
@@ -120,18 +134,23 @@ class IntentService {
     final paths = <String>[];
     for (final media in files) {
       final path = await _resolveLocalPath(media);
-      if (path != null && _pendingPaths.add(path)) paths.add(path);
+      if (path != null) paths.add(path);
     }
-    if (paths.isEmpty) return;
+    if (!_disposed) _queuePaths(paths);
+  }
+
+  void _queuePaths(List<String> paths) {
+    final added = paths.where(_pendingPaths.add).toList();
+    if (added.isEmpty) return;
     _pendingIntent = _pendingIntent.then((_) async {
       try {
-        if (!_disposed) await _openValidPdfs(paths);
+        if (!_disposed) await _openValidPdfs(added);
       } catch (_) {
         // Plugin/filesystem/navigation failures must not escape an unawaited
         // stream callback or poison the queue for subsequent incoming files.
         debugPrint('Incoming PDF could not be opened.');
       } finally {
-        _pendingPaths.removeAll(paths);
+        _pendingPaths.removeAll(added);
       }
     });
   }
@@ -215,6 +234,9 @@ class IntentService {
     if (_disposed) return;
     _disposed = true;
     _intentDataStreamSubscription?.cancel();
+    if (Platform.isAndroid && _initialized) {
+      HomeWidgetService.channel.setMethodCallHandler(null);
+    }
     if (!splashCompleter.isCompleted) splashCompleter.complete();
     _pendingPaths.clear();
   }
