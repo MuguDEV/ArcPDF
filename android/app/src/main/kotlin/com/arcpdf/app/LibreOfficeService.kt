@@ -1,8 +1,9 @@
 package com.arcpdf.app
 
 import android.app.Service
-import android.content.res.AssetManager
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.res.AssetManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -11,6 +12,7 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
+import android.util.Log
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
@@ -33,9 +35,11 @@ class LibreOfficeService : Service() {
                 convert(request.data)
             } catch (failure: OfficeFailure) {
                 Bundle().apply { putString("error", failure.code) }
-            } catch (_: LinkageError) {
+            } catch (failure: LinkageError) {
+                diagnose("Engine linking failed", failure)
                 Bundle().apply { putString("error", "engine") }
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                diagnose("Conversion threw an exception", failure)
                 Bundle().apply { putString("error", "conversion") }
             }
             try {
@@ -91,7 +95,10 @@ class LibreOfficeService : Service() {
                 }
             }
             exportPdf(input, output, args.getString("password"))
-            if (!output.isFile || output.length() <= 5) throw OfficeFailure("conversion")
+            if (!output.isFile || output.length() <= 5) {
+                diagnose("LibreOffice returned without a PDF")
+                throw OfficeFailure("conversion")
+            }
             if (output.length() > 128L * 1024 * 1024) throw OfficeFailure("output_size")
             val header = DataInputStream(output.inputStream()).use { stream ->
                 ByteArray(5).also(stream::readFully).decodeToString()
@@ -124,16 +131,20 @@ class LibreOfficeService : Service() {
             }
         }
         try {
-            val document = engine.documentLoad(url)
-                ?: throw OfficeFailure(
-                    when {
-                        requestedPassword && attemptedPassword -> "wrong_password"
-                        requestedPassword -> "password"
-                        else -> "conversion"
-                    },
-                )
+            // Android's upstream viewer passes a local path to documentLoad.
+            val document = engine.documentLoad(input.absolutePath)
+            if (document == null) {
+                diagnose("LibreOffice load failed: ${engine.error}")
+                throw OfficeFailure(when {
+                    requestedPassword && attemptedPassword -> "wrong_password"
+                    requestedPassword -> "password"
+                    else -> "conversion"
+                })
+            }
             try {
+                document.initializeForRendering()
                 document.saveAs(Uri.fromFile(output).toString(), "pdf", "")
+                if (!output.isFile) diagnose("LibreOffice export failed: ${engine.error}")
             } finally {
                 document.destroy()
             }
@@ -149,6 +160,7 @@ class LibreOfficeService : Service() {
             copyAssets(assets, "unpack", data)
             stamp.writeText("26.2.7.3")
         }
+        if (debuggable) LibreOfficeKit.putenv("SAL_LOG=+WARN+INFO.lok")
         LibreOfficeKit.putenv("SAL_LOK_OPTIONS=compact_fonts")
         LibreOfficeKit.init(this)
         val handle = LibreOfficeKit.getLibreOfficeKitHandle() ?: throw OfficeFailure("engine")
@@ -169,6 +181,13 @@ class LibreOfficeService : Service() {
         for (child in children) {
             copyAssets(manager, "$path/$child", File(target, child))
         }
+    }
+
+    private val debuggable: Boolean
+        get() = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    private fun diagnose(message: String, failure: Throwable? = null) {
+        if (debuggable) Log.w("ArcLibreOffice", message, failure)
     }
 
     private class OfficeFailure(val code: String) : RuntimeException()

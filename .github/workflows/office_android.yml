@@ -69,4 +69,4 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           script: |
-            gradle -p android :app:connectedDebugAndroidTest -Ptarget-platform=android-x64 --no-daemon || (adb logcat -d -s AndroidRuntime lo-bootstrap LibreOfficeKit && exit 1)
+            gradle -p android :app:connectedDebugAndroidTest -Ptarget-platform=android-x64 --no-daemon || (adb logcat -d -s AndroidRuntime lo-bootstrap LibreOfficeKit ArcLibreOffice && exit 1)
