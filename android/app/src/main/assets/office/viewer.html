@@ -8,20 +8,6 @@
   <script type="module" src="/viewer.js"></script>
 </head>
 <body>
-  <nav id="navigation" aria-label="Document navigation" hidden>
-    <button type="button" id="previous">Previous</button>
-    <select id="views" aria-label="Page, slide, or sheet"></select>
-    <button type="button" id="next">Next</button>
-  </nav>
-  <p id="notice" role="status" hidden></p>
-  <main>
-    <p id="status" role="status">Opening document…</p>
-    <form id="unlock" hidden>
-      <label for="password">Document password</label>
-      <input id="password" type="password" autocomplete="off" required>
-      <button type="submit">Unlock</button>
-    </form>
-    <iframe id="document" title="Document contents" sandbox="" hidden></iframe>
-  </main>
+  <iframe id="document" title="Document contents" sandbox=""></iframe>
 </body>
 </html>

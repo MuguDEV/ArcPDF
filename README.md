@@ -184,8 +184,10 @@ instead of presenting every failure as a generic error.
 
 From **Home → Menu → Open Office document**, choose a Word (`.doc`, `.docx`),
 Excel (`.xls`, `.xlsx`), PowerPoint (`.ppt`, `.pptx`), or plain text (`.txt`) file.
-The viewer runs on-device and supports switching between sheets and slides.
-Viewing is read-only, and layout fidelity can vary for complex and legacy files.
+The viewer runs on-device. Use the bottom navigator to move between sheets or
+slides, and **Find text** to search the current view. The document menu offers
+zoom controls, sharing the original, and opening another file. The viewer is
+read-only, and layout fidelity can vary for complex and legacy files.
 Files up to 32 MB can be opened. The viewer uses the bundled OpenDocument.core
 WebAssembly engine and requires a current Android System WebView.
 
