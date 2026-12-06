@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:share_plus/share_plus.dart';
@@ -48,34 +48,7 @@ class _OfficeTextScreenState extends State<OfficeTextScreen> {
   Future<void> _load() async {
     final path = widget.path;
     try {
-      final result = await Isolate.run(() async {
-        final file = File(path);
-        if (await file.length() > officeInputLimit) {
-          throw const FileSystemException('File exceeds the viewing limit.');
-        }
-        final bytes = await file.readAsBytes();
-        final String text;
-        if (bytes.length >= 2 &&
-            ((bytes[0] == 0xff && bytes[1] == 0xfe) ||
-                (bytes[0] == 0xfe && bytes[1] == 0xff))) {
-          final units = <int>[];
-          final littleEndian = bytes[0] == 0xff;
-          for (var i = 2; i + 1 < bytes.length; i += 2) {
-            units.add(littleEndian
-                ? bytes[i] | bytes[i + 1] << 8
-                : bytes[i] << 8 | bytes[i + 1]);
-          }
-          text = String.fromCharCodes(units);
-        } else {
-          text = utf8.decode(bytes, allowMalformed: true);
-        }
-        final lines = const LineSplitter().convert(text);
-        if (lines.isEmpty) lines.add('');
-        return (
-          lines,
-          lines.fold<int>(0, (longest, line) => math.max(longest, line.length))
-        );
-      });
+      final result = await compute(_readText, path);
       if (!mounted) return;
       setState(() {
         _lines = result.$1;
@@ -111,10 +84,8 @@ class _OfficeTextScreenState extends State<OfficeTextScreen> {
     final lines = _lines;
     if (query.isEmpty || lines == null) return;
     FocusManager.instance.primaryFocus?.unfocus();
-    final matches = <int>[];
-    for (var index = 0; index < lines.length && matches.length < 500; index++) {
-      if (lines[index].toLowerCase().contains(query)) matches.add(index);
-    }
+    final matches = await compute(_findLines, (lines, query));
+    if (!mounted) return;
     final line = await showAppBottomSheet<int>(
       context: context,
       builder: (context) => Column(
@@ -291,4 +262,42 @@ class _OfficeTextScreenState extends State<OfficeTextScreen> {
       ),
     );
   }
+}
+
+Future<(List<String>, int)> _readText(String path) async {
+  final file = File(path);
+  if (await file.length() > officeInputLimit) {
+    throw const FileSystemException('File exceeds the viewing limit.');
+  }
+  final bytes = await file.readAsBytes();
+  final String text;
+  if (bytes.length >= 2 &&
+      ((bytes[0] == 0xff && bytes[1] == 0xfe) ||
+          (bytes[0] == 0xfe && bytes[1] == 0xff))) {
+    final units = <int>[];
+    final littleEndian = bytes[0] == 0xff;
+    for (var i = 2; i + 1 < bytes.length; i += 2) {
+      units.add(littleEndian
+          ? bytes[i] | bytes[i + 1] << 8
+          : bytes[i] << 8 | bytes[i + 1]);
+    }
+    text = String.fromCharCodes(units);
+  } else {
+    text = utf8.decode(bytes, allowMalformed: true);
+  }
+  final lines = const LineSplitter().convert(text);
+  if (lines.isEmpty) lines.add('');
+  return (
+    lines,
+    lines.fold<int>(0, (longest, line) => math.max(longest, line.length))
+  );
+}
+
+List<int> _findLines((List<String>, String) search) {
+  final (lines, query) = search;
+  final results = <int>[];
+  for (var index = 0; index < lines.length && results.length < 500; index++) {
+    if (lines[index].toLowerCase().contains(query)) results.add(index);
+  }
+  return results;
 }

@@ -31,6 +31,15 @@ The installed app converts files locally.
 The engine substantially increases APK size. Architecture-specific APKs
 only carry the engine for their architecture.
 
+## Performance checks
+
+The Android runtime workflow logs conversion time and peak resident memory
+for the LibreOffice worker process. On a debug build, capture the same metrics
+on a physical Android phone with `adb logcat -s ArcLibreOffice:I`. Start with
+a fresh app process for cold-open comparisons and use the same input files.
+The logged duration covers native preparation and conversion, before Flutter's
+first page paint.
+
 ## Third-party source and notices
 
 LibreOffice is distributed under the Mozilla Public License 2.0. The exact

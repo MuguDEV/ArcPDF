@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
@@ -85,13 +85,7 @@ class _OfficeSpreadsheetScreenState extends State<OfficeSpreadsheetScreen> {
       final dataPath = data?['path'];
       if (dataPath is! String) throw const FormatException('conversion');
       path = dataPath;
-      final result = await Isolate.run(() async {
-        final rows = parseOfficeCsv(await File(dataPath).readAsString());
-        return (
-          rows,
-          rows.fold<int>(0, (cols, row) => math.max(cols, row.length))
-        );
-      });
+      final result = await compute(_readSheet, dataPath);
       if (!mounted || _ticket != ticket) return;
       setState(() {
         _rows = result.$1;
@@ -179,9 +173,10 @@ class _OfficeSpreadsheetScreenState extends State<OfficeSpreadsheetScreen> {
         ].join('\t'),
     ].join('\n');
     if (text.length > 240000) {
-      if (mounted)
+      if (mounted) {
         DynamicIslandNotification.show(
             context, 'Select a smaller range to copy.');
+      }
       return;
     }
     await Clipboard.setData(ClipboardData(text: text));
@@ -448,4 +443,10 @@ class _OfficeSpreadsheetScreenState extends State<OfficeSpreadsheetScreen> {
           )),
     ));
   }
+}
+
+Future<(List<List<String>>, int)> _readSheet(String path) async {
+  final rows = parseOfficeCsv(await File(path).readAsString());
+  final columns = rows.fold<int>(0, (cols, row) => math.max(cols, row.length));
+  return (rows, columns);
 }
