@@ -483,11 +483,12 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_isText)
+    if (_isText) {
       return OfficeTextScreen(
           path: widget.path,
           name: widget.name,
           onPrintLayout: () => openPrintLayout(context));
+    }
     if (_isGrid) {
       return OfficeSpreadsheetScreen(
         path: widget.path,
