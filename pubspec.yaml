@@ -1,8 +1,7 @@
 name: arcpdf
 description: ArcPDF - premium local-first PDF manager and viewer.
 publish_to: "none"
-version: 1.5.157
-
+version: 1.5.158
 environment:
   sdk: ">=3.3.0 <4.0.0"
 
