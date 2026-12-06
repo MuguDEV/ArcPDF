@@ -50,18 +50,33 @@ class LibreOfficeInstrumentedTest {
             val binder = connectionEvents.poll(30, TimeUnit.SECONDS)
             assertNotNull("LibreOffice service did not bind", binder)
             val worker = Messenger(binder)
-            for (fixture in testFiles.list("office-fixtures").orEmpty().sorted()) {
+            val fixtures = testFiles.list("office-fixtures").orEmpty()
+            assertEquals(8, fixtures.size)
+            for (fixture in fixtures.sortedBy { it == "encrypted.docx" }) {
                 val source = File(folder, fixture)
                 testFiles.open("office-fixtures/$fixture").use { input ->
                     source.outputStream().use { output -> input.copyTo(output) }
                 }
-                worker.send(Message.obtain().apply {
-                    replyTo = replies
-                    data = Bundle().apply { putString("path", source.path) }
-                })
-                val response = responses.poll(90, TimeUnit.SECONDS)
-                assertNotNull("No response for $fixture", response)
-                val preview = response!!.getString("preview")
+                fun convert(password: String? = null): Bundle {
+                    worker.send(Message.obtain().apply {
+                        replyTo = replies
+                        data = Bundle().apply {
+                            putString("path", source.path)
+                            putString("password", password)
+                        }
+                    })
+                    val reply = responses.poll(90, TimeUnit.SECONDS)
+                    assertNotNull("No response for $fixture", reply)
+                    return reply!!
+                }
+                val response = if (fixture == "encrypted.docx") {
+                    assertEquals("password", convert().getString("error"))
+                    assertEquals("wrong_password", convert("wrong").getString("error"))
+                    convert("VelvetSweatshop")
+                } else {
+                    convert()
+                }
+                val preview = response.getString("preview")
                 assertNotNull("Conversion failed for $fixture: ${response.getString("error")}", preview)
                 try {
                     val descriptor = ParcelFileDescriptor.open(File(preview!!), ParcelFileDescriptor.MODE_READ_ONLY)
