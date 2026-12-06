@@ -199,21 +199,19 @@ class LibreOfficeService : Service() {
                 document.initializeForRendering()
                 val destination = Uri.fromFile(output).toString()
                 if (sheet != null) {
-                    if (document.documentType != Document.DOCTYPE_SPREADSHEET ||
-                        sheet !in 0 until document.parts
-                    ) throw OfficeFailure("conversion")
-                    val names = List(document.parts) { document.getPartName(it) }
-                    document.setPart(sheet)
-                    // UTF-8, comma separator, quoted strings, formatted values.
-                    // Calc's last option selects the sheet (one-based).
-                    document.saveAs(
-                        destination, "csv", "44,34,76,1,,0,false,true,false,false,false,${sheet + 1}",
-                    )
-                    // An explicit Calc sheet number adds its sheet name to the CSV filename.
-                    val exported = output.parentFile?.listFiles()?.singleOrNull {
-                        it.isFile && it.name.startsWith("sheet-") && it.extension == "csv"
+                    val type = document.documentType
+                    val count = document.parts
+                    if (type != Document.DOCTYPE_SPREADSHEET || sheet !in 0 until count) {
+                        diagnose("Calc sheet unavailable: type=$type, sheets=$count, requested=$sheet")
+                        throw OfficeFailure("conversion")
                     }
-                    if (exported != null && !exported.renameTo(output)) {
+                    val names = List(count) { document.getPartName(it) }
+                    document.setPart(sheet)
+                    // Use Calc's active-sheet stream. A positive sheet option
+                    // writes a side file while UNO expects the original stream.
+                    val saved = document.saveAs(destination, "csv", "44,34,76,1,,0,false,true")
+                    if (saved == 0 || !output.isFile) {
+                        diagnose("Calc export failed: ${engine.error}")
                         throw OfficeFailure("conversion")
                     }
                     return names
