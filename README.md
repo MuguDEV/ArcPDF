@@ -180,6 +180,15 @@ corrupted PDFs, unsupported input, missing files, invalid page selections,
 existing outputs, and timeouts. The progress dialog shows stages and completion
 instead of presenting every failure as a generic error.
 
+### Offline Office viewing
+
+From **Home → Menu → Open Office document**, choose a Word (`.doc`, `.docx`),
+Excel (`.xls`, `.xlsx`), PowerPoint (`.ppt`, `.pptx`), or plain text (`.txt`) file.
+The viewer runs on-device and supports switching between sheets and slides.
+Viewing is read-only, and layout fidelity can vary for complex and legacy files.
+Files up to 32 MB can be opened. The viewer uses the bundled OpenDocument.core
+WebAssembly engine and requires a current Android System WebView.
+
 ### Security and data
 
 - Optional app lock with biometrics, PIN, or pattern.

@@ -16,6 +16,7 @@ import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/theme/arc_colors.dart';
 import '../../../shared/theme/arc_theme.dart';
 import '../../settings/haptic_service.dart';
+import '../../office/office_viewer_screen.dart';
 import 'dart:async';
 import '../application/pdf_library_controller.dart';
 import '../application/open_tabs_provider.dart';
@@ -201,6 +202,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (!loading && permissionStatus != StoragePermissionStatus.granted) {
       return Scaffold(
         appBar: AppBar(
+          actions: [
+            if (Platform.isAndroid)
+              IconButton(
+                icon: const Icon(ArcIcons.folderOpen),
+                tooltip: 'Open Office document',
+                onPressed: () => unawaited(OfficeViewerScreen.pick(context)),
+              ),
+          ],
           title: const Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1188,6 +1197,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   void _showGlassMenu(
       BuildContext context, WidgetRef ref, PdfLibraryController ctrl) {
+    final homeContext = context;
     showGlassModalBottomSheet(
       context: context,
       builder: (context) {
@@ -1198,6 +1208,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (Platform.isAndroid)
+                SheetActionRow(
+                  icon: ArcIcons.folderOpen,
+                  label: 'Open Office document',
+                  onTap: () {
+                    Navigator.pop(context);
+                    unawaited(OfficeViewerScreen.pick(homeContext));
+                  },
+                ),
               SheetActionRow(
                 icon: ArcIcons.refresh,
                 label: 'Refresh Library',

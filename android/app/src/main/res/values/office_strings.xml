@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="office_viewer_unavailable">Office viewing needs Android System WebView. Update or enable it, then try again.</string>
+    <string name="office_viewer_stopped">The document viewer stopped. Go back and try opening the file again.</string>
+</resources>

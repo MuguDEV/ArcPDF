@@ -30,6 +30,9 @@ class MainActivity : FlutterFragmentActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "com.arcpdf.app/office_document", OfficeDocumentViewFactory(),
+        )
         ReflowOcrChannel.register(this, messenger)
         ocrModuleChannel?.dispose()
         ocrModuleChannel = OcrModuleChannel(this, messenger)
