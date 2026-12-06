@@ -72,7 +72,7 @@ class LibreOfficeInstrumentedTest {
                 val response = if (fixture == "encrypted.docx") {
                     assertEquals("password", convert().getString("error"))
                     assertEquals("wrong_password", convert("wrong").getString("error"))
-                    convert("VelvetSweatshop")
+                    convert("ArcPDF-fixture-2026")
                 } else {
                     convert()
                 }
