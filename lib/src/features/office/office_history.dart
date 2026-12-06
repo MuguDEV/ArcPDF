@@ -19,6 +19,7 @@ class OfficeHistoryEntry {
     required this.openedAt,
     this.page = 1,
     this.sheet = 0,
+    this.line = 1,
     this.bookmarks = const [],
   });
 
@@ -27,6 +28,7 @@ class OfficeHistoryEntry {
   final DateTime openedAt;
   final int page;
   final int sheet;
+  final int line;
   final List<int> bookmarks;
 
   String get format => p.extension(name).replaceFirst('.', '').toLowerCase();
@@ -49,6 +51,7 @@ class OfficeHistoryEntry {
       openedAt: DateTime.fromMillisecondsSinceEpoch(value['openedAt'] as int),
       page: value['page'] is int ? value['page'] as int : 1,
       sheet: value['sheet'] is int ? value['sheet'] as int : 0,
+      line: value['line'] is int ? value['line'] as int : 1,
       bookmarks:
           (value['bookmarks'] as List?)?.whereType<int>().toList() ?? const [],
     );
@@ -59,6 +62,7 @@ class OfficeHistoryEntry {
     required String name,
     int? page,
     int? sheet,
+    int? line,
     List<int>? bookmarks,
     bool opened = false,
   }) async {
@@ -72,6 +76,7 @@ class OfficeHistoryEntry {
           : previous.openedAt.millisecondsSinceEpoch,
       'page': page ?? previous?.page ?? 1,
       'sheet': sheet ?? previous?.sheet ?? 0,
+      'line': line ?? previous?.line ?? 1,
       'bookmarks': bookmarks ?? previous?.bookmarks ?? const <int>[],
     });
   }

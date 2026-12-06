@@ -36,6 +36,7 @@ void main() {
       ),
     ));
     Future<void> settleGrid() async {
+      await tester.pump();
       await tester.runAsync(() async {
         for (var wait = 0;
             wait < 50 && find.text('Preparing sheet…').evaluate().isNotEmpty;
@@ -45,6 +46,7 @@ void main() {
         }
       });
       await tester.pumpAndSettle();
+      expect(find.text('Preparing sheet…'), findsNothing);
     }
 
     await settleGrid();

@@ -110,7 +110,8 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
   String? _ticket;
   Timer? _deadline;
   bool _exporting = false;
-  bool get _isText => p.extension(widget.name).toLowerCase() == '.txt';
+  bool get _isText =>
+      !widget.printLayout && p.extension(widget.name).toLowerCase() == '.txt';
   bool get _isGrid =>
       !widget.printLayout &&
       const ['.xls', '.xlsx'].contains(p.extension(widget.name).toLowerCase());
@@ -482,7 +483,11 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_isText) return OfficeTextScreen(path: widget.path, name: widget.name);
+    if (_isText)
+      return OfficeTextScreen(
+          path: widget.path,
+          name: widget.name,
+          onPrintLayout: () => openPrintLayout(context));
     if (_isGrid) {
       return OfficeSpreadsheetScreen(
         path: widget.path,

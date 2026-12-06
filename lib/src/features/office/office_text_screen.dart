@@ -12,12 +12,17 @@ import '../../shared/theme/arc_icons.dart';
 import '../../shared/utils/glass_bottom_sheet.dart';
 import 'office_history.dart';
 
-enum _TextAction { wrap, numbers, smaller, larger, share }
+enum _TextAction { wrap, numbers, smaller, larger, print, share }
 
 class OfficeTextScreen extends StatefulWidget {
-  const OfficeTextScreen({super.key, required this.path, required this.name});
+  const OfficeTextScreen(
+      {super.key,
+      required this.path,
+      required this.name,
+      required this.onPrintLayout});
   final String path;
   final String name;
+  final VoidCallback onPrintLayout;
 
   @override
   State<OfficeTextScreen> createState() => _OfficeTextScreenState();
@@ -40,7 +45,7 @@ class _OfficeTextScreenState extends State<OfficeTextScreen> {
   @override
   void initState() {
     super.initState();
-    _line = math.max(0, (OfficeHistoryEntry.read(widget.path)?.page ?? 1) - 1);
+    _line = math.max(0, (OfficeHistoryEntry.read(widget.path)?.line ?? 1) - 1);
     _positions.itemPositions.addListener(_track);
     unawaited(_load());
   }
@@ -75,7 +80,7 @@ class _OfficeTextScreenState extends State<OfficeTextScreen> {
   Future<void> _save({bool opened = false}) => OfficeHistoryEntry.save(
         path: widget.path,
         name: widget.name,
-        page: _line + 1,
+        line: _line + 1,
         opened: opened,
       );
 
@@ -131,6 +136,8 @@ class _OfficeTextScreenState extends State<OfficeTextScreen> {
         setState(() => _scale = math.max(.8, _scale - .1));
       case _TextAction.larger:
         setState(() => _scale = math.min(2, _scale + .1));
+      case _TextAction.print:
+        widget.onPrintLayout();
       case _TextAction.share:
         unawaited(SharePlus.instance.share(
           ShareParams(files: [XFile(widget.path, name: widget.name)]),
@@ -201,6 +208,8 @@ class _OfficeTextScreenState extends State<OfficeTextScreen> {
                     value: _TextAction.larger, child: Text('Larger text')),
                 const PopupMenuItem(
                     value: _TextAction.smaller, child: Text('Smaller text')),
+                const PopupMenuItem(
+                    value: _TextAction.print, child: Text('Print layout')),
                 const PopupMenuItem(
                     value: _TextAction.share, child: Text('Share original')),
               ],
