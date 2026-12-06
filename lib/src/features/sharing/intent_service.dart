@@ -13,6 +13,7 @@ import '../pdf/viewer/pdf_viewer_screen.dart';
 import '../pdf/viewer/multi_tab_viewer_screen.dart';
 import '../pdf/application/open_tabs_provider.dart';
 import '../navigation/navigation_controller.dart';
+import '../office/office_viewer_screen.dart';
 
 final intentServiceProvider = Provider<IntentService>((ref) {
   final service = IntentService(ref);
@@ -36,6 +37,8 @@ class IntentService {
   static const _shareImportChannel =
       MethodChannel('com.arcpdf.app/share_import');
 
+  static const _officeIntents = MethodChannel('com.arcpdf.app/office_intents');
+
   final Ref ref;
   final Widget Function(PdfFileItem)? _viewerBuilder;
   StreamSubscription<List<SharedMediaFile>>? _intentDataStreamSubscription;
@@ -49,6 +52,12 @@ class IntentService {
   void init() {
     if (_initialized || _disposed) return;
     _initialized = true;
+    if (Platform.isAndroid) {
+      _officeIntents.setMethodCallHandler((call) async {
+        if (call.method == 'available') await _openIncomingOffice();
+      });
+      unawaited(_openIncomingOffice());
+    }
     final receiver = ReceiveSharingIntent.instance;
     try {
       _intentDataStreamSubscription = receiver.getMediaStream().listen(
@@ -59,6 +68,26 @@ class IntentService {
       debugPrint('Incoming file stream is unavailable.');
     }
     unawaited(_loadInitialMedia(receiver));
+  }
+
+  Future<void> _openIncomingOffice() async {
+    try {
+      final files = await _officeIntents.invokeListMethod<Map>('take');
+      for (final file in files ?? const <Map>[]) {
+        final path = file['path'];
+        final name = file['name'];
+        if (path is! String || name is! String) continue;
+        final navigator = await _waitForNavigator();
+        if (navigator == null) return;
+        unawaited(navigator.push<void>(MaterialPageRoute<void>(
+          builder: (_) => OfficeViewerScreen(path: path, name: name),
+        )));
+      }
+    } on PlatformException {
+      debugPrint('Incoming Office document could not be imported.');
+    } on MissingPluginException {
+      // This channel is provided by the Android activity.
+    }
   }
 
   Future<void> _loadInitialMedia(ReceiveSharingIntent receiver) async {
@@ -171,18 +200,8 @@ class IntentService {
       if (item != null) items.add(item);
     }
     if (items.isEmpty || _disposed) return;
-    await splashCompleter.future;
-    if (_disposed) return;
-
-    // The key belongs to the root Navigator: its context has no Navigator
-    // ancestor. Use the NavigatorState directly, after its first frame.
-    NavigatorState? navigator;
-    for (var attempt = 0; attempt < 30 && !_disposed; attempt++) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      navigator = navigatorKey.currentState;
-      if (navigator != null && navigator.mounted) break;
-    }
-    if (_disposed || navigator == null || !navigator.mounted) return;
+    final navigator = await _waitForNavigator();
+    if (navigator == null) return;
     for (final item in items) {
       if (_disposed) return;
       try {
@@ -211,9 +230,22 @@ class IntentService {
         navigator.push<void>(MaterialPageRoute<void>(builder: (_) => page)));
   }
 
+  Future<NavigatorState?> _waitForNavigator() async {
+    await splashCompleter.future;
+    for (var attempt = 0; attempt < 30 && !_disposed; attempt++) {
+      final navigator = navigatorKey.currentState;
+      if (navigator != null && navigator.mounted) return navigator;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    return null;
+  }
+
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    if (Platform.isAndroid && _initialized) {
+      _officeIntents.setMethodCallHandler(null);
+    }
     _intentDataStreamSubscription?.cancel();
     if (!splashCompleter.isCompleted) splashCompleter.complete();
     _pendingPaths.clear();

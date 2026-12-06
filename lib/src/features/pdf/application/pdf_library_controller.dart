@@ -666,6 +666,7 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
         return false;
       }
       if (state.filter == PdfFilter.recent &&
+          !recentsOnly &&
           now.difference(e.lastModified).inDays > 7) {
         return false;
       }

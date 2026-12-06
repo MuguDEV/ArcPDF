@@ -55,6 +55,7 @@ dependencies:
   install_plugin: ^2.1.0
   custom_refresh_indicator: ^4.0.1
   sensors_plus: ^7.0.0
+  two_dimensional_scrollables: ^0.5.7
 
 dev_dependencies:
   path_provider_platform_interface: ^2.1.2

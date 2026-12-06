@@ -17,6 +17,7 @@ import '../../../shared/theme/arc_colors.dart';
 import '../../../shared/theme/arc_theme.dart';
 import '../../settings/haptic_service.dart';
 import '../../office/office_viewer_screen.dart';
+import '../../office/office_history.dart';
 import 'dart:async';
 import '../application/pdf_library_controller.dart';
 import '../application/open_tabs_provider.dart';
@@ -223,7 +224,30 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       );
     }
 
-    final items = ctrl.filteredItems();
+    final pdfRecents =
+        ref.watch(pdfLibraryControllerProvider.select((s) => s.recents));
+    final items = ctrl.filteredItems(recentsOnly: filter == PdfFilter.recent);
+    final officeRecents =
+        !_isSelectionMode && filter == PdfFilter.recent && selectedTag == null
+            ? ref.watch(officeHistoryProvider).valueOrNull ??
+                const <OfficeHistoryEntry>[]
+            : const <OfficeHistoryEntry>[];
+    final recentDocuments =
+        <({DateTime opened, PdfFileItem? pdf, OfficeHistoryEntry? office})>[
+      if (filter == PdfFilter.recent)
+        for (final item in items)
+          (
+            opened: pdfRecents[item.path] ?? item.lastModified,
+            pdf: item,
+            office: null
+          ),
+      for (final item in officeRecents)
+        if (query.isEmpty ||
+            item.name.toLowerCase().contains(query.trim().toLowerCase()))
+          (opened: item.openedAt, pdf: null, office: item),
+    ]..sort((a, b) => b.opened.compareTo(a.opened));
+    final documentCount =
+        filter == PdfFilter.recent ? recentDocuments.length : items.length;
     final theme = Theme.of(context);
     final settings = ref.watch(settingsControllerProvider);
 
@@ -692,7 +716,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             style: theme.textTheme.titleMedium,
                           )),
                           Text(
-                            '${items.length} ${items.length == 1 ? 'file' : 'files'}',
+                            '$documentCount ${documentCount == 1 ? 'file' : 'files'}',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
                             ),
@@ -720,7 +744,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           )
                         : const SizedBox.shrink(),
                   ),
-                  if (loading && libraryItems.isEmpty)
+                  if (loading && libraryItems.isEmpty && documentCount == 0)
                     SliverPadding(
                       key: const ValueKey('home-initial-loading'),
                       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -738,18 +762,52 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             : const PdfCardShimmer(),
                       ),
                     )
-                  else if (items.isEmpty && !loading)
+                  else if (documentCount == 0 && !loading)
                     SliverFillRemaining(
                       hasScrollBody: false,
                       child: ArcEmptyState(
                         icon: ArcIcons.document,
                         title: query.isNotEmpty
                             ? 'No results found'
-                            : 'No PDFs yet',
+                            : filter == PdfFilter.recent
+                                ? 'No recently opened files'
+                                : 'No PDFs yet',
                         subtitle: query.isNotEmpty
                             ? 'Try a different search term or filter.'
-                            : 'No PDFs found. Add a PDF to start reading',
+                            : filter == PdfFilter.recent
+                                ? 'Open a PDF or Office document to start reading.'
+                                : 'No PDFs found. Add a PDF to start reading',
                         animated: !reduceMotion,
+                      ),
+                    )
+                  else if (filter == PdfFilter.recent)
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      sliver: SliverList.builder(
+                        itemCount: recentDocuments.length,
+                        itemBuilder: (context, index) {
+                          final document = recentDocuments[index];
+                          final pdf = document.pdf;
+                          if (pdf != null) {
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _buildListItem(context, ref, pdf, index,
+                                  key: ValueKey('list_${pdf.path}')),
+                            );
+                          }
+                          final office = document.office!;
+                          return Card(
+                            key: ValueKey(office.path),
+                            child: ListTile(
+                              leading: const Icon(ArcIcons.document),
+                              title: Text(office.name,
+                                  maxLines: 2, overflow: TextOverflow.ellipsis),
+                              subtitle: Text(office.format.toUpperCase()),
+                              onTap: () => OfficeViewerScreen.open(
+                                  context, office.path, office.name),
+                            ),
+                          );
+                        },
                       ),
                     )
                   else if (filter == PdfFilter.folders)

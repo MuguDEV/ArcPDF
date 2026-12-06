@@ -37,7 +37,10 @@ void main() {
     final result = Completer<String>();
     messenger.setMockMethodCallHandler(channel, (call) async {
       expect(call.method, 'convert');
-      expect(call.arguments, {'path': '/example.docx', 'password': null});
+      final args = call.arguments as Map;
+      expect(args['path'], '/example.docx');
+      expect(args['password'], isNull);
+      expect(args['ticket'], isA<String>());
       return result.future;
     });
     await mount(tester);
@@ -47,6 +50,28 @@ void main() {
     expect(find.text('This file exceeds the 32 MB viewing limit.'),
         findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('cancels the active conversion and discards a late preview',
+      (tester) async {
+    final conversion = Completer<String>();
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return call.method == 'convert' ? conversion.future : null;
+    });
+    await mount(tester);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    final ticket = (calls.first.arguments as Map)['ticket'];
+    expect(calls.last.method, 'cancel');
+    expect(calls.last.arguments, ticket);
+    expect(find.text('Opening was cancelled.'), findsOneWidget);
+    conversion.complete('/late.pdf');
+    await tester.pumpAndSettle();
+    expect(calls.last.method, 'discard');
+    expect(calls.last.arguments, '/late.pdf');
+    expect(find.text('Opening was cancelled.'), findsOneWidget);
   });
 
   testWidgets('sends passwords to LibreOffice and allows another attempt',

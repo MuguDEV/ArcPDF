@@ -27,12 +27,18 @@ class MainActivity : FlutterFragmentActivity() {
     private var readerSpeechChannel: MethodChannel? = null
     private var ocrModuleChannel: OcrModuleChannel? = null
     private var officeChannel: LibreOfficeChannel? = null
+    private var officeIntents: OfficeIntents? = null
+    private var officeExport: OfficeExport? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         officeChannel?.dispose()
         officeChannel = LibreOfficeChannel(this, messenger)
+        officeIntents?.dispose()
+        officeIntents = OfficeIntents(this, messenger).also { it.accept(intent, notify = false) }
+        officeExport?.dispose()
+        officeExport = OfficeExport(this, messenger)
         ReflowOcrChannel.register(this, messenger)
         ocrModuleChannel?.dispose()
         ocrModuleChannel = OcrModuleChannel(this, messenger)
@@ -166,7 +172,19 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        if (officeIntents?.accept(intent) == true) {
+            super.onNewIntent(Intent())
+        } else {
+            super.onNewIntent(intent)
+        }
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        officeIntents?.dispose()
+        officeIntents = null
+        officeExport?.dispose()
+        officeExport = null
         officeChannel?.dispose()
         officeChannel = null
         ReflowOcrChannel.unregister(flutterEngine.dartExecutor.binaryMessenger)
@@ -217,6 +235,7 @@ class MainActivity : FlutterFragmentActivity() {
     @Deprecated("Android settings still return through the activity result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (officeExport?.onResult(requestCode, resultCode, data) == true) return
         if (requestCode != storageAccessRequestCode) return
         pendingStorageAccessResult?.success(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||

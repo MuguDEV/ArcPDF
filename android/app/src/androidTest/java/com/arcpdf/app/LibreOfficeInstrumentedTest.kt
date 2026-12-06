@@ -57,12 +57,13 @@ class LibreOfficeInstrumentedTest {
                 testFiles.open("office-fixtures/$fixture").use { input ->
                     source.outputStream().use { output -> input.copyTo(output) }
                 }
-                fun convert(password: String? = null): Bundle {
+                fun convert(password: String? = null, sheet: Int? = null): Bundle {
                     worker.send(Message.obtain().apply {
                         replyTo = replies
                         data = Bundle().apply {
                             putString("path", source.path)
                             putString("password", password)
+                            if (sheet != null) putInt("sheet", sheet)
                         }
                     })
                     val reply = responses.poll(90, TimeUnit.SECONDS)
@@ -86,6 +87,21 @@ class LibreOfficeInstrumentedTest {
                     }
                 } finally {
                     discardOfficePreview(app.cacheDir, preview)
+                }
+                if (fixture == "modern.xlsx" || fixture == "legacy.xls") {
+                    val sheet = convert(sheet = if (fixture == "modern.xlsx") 1 else 0)
+                    val csv = sheet.getString("sheetPath")
+                    assertNotNull("Cell export failed for $fixture: ${sheet.getString("error")}", csv)
+                    try {
+                        val contents = File(csv!!).readText()
+                        assertTrue("Empty sheet: $fixture", contents.isNotBlank())
+                        if (fixture == "modern.xlsx") {
+                            assertEquals(listOf("Budget", "Summary"), sheet.getStringArrayList("sheetNames"))
+                            assertTrue("The grid exported the wrong sheet", contents.contains("DistinctWorkbookValue"))
+                        }
+                    } finally {
+                        discardOfficePreview(app.cacheDir, csv)
+                    }
                 }
             }
         } finally {

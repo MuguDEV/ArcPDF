@@ -182,17 +182,25 @@ instead of presenting every failure as a generic error.
 
 ### Offline Office viewing
 
-From **Home → Menu → Open Office document**, choose a Word (`.doc`, `.docx`),
-Excel (`.xls`, `.xlsx`), PowerPoint (`.ppt`, `.pptx`), or plain text (`.txt`) file.
-LibreOffice converts the file on-device and ArcPDF opens the resulting pages in
-its PDF rendering engine. Use the page counter to open thumbnails, pinch to
-zoom, or find and select text across the document. PowerPoint previews use
-horizontal slide navigation. Excel previews follow the workbook's print layout.
+Open Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), PowerPoint (`.ppt`,
+`.pptx`), and plain text (`.txt`) from **Home → Menu → Open Office document**
+or Android's **Open with** menu. The **Recent** filter includes both PDFs and
+Office documents and restores your reading position.
 
-The preview is read-only and supports input files up to 32 MB. ArcPDF shares
-the original file and discards the temporary PDF when you leave the reader.
-See [the LibreOffice integration notes](docs/libreoffice-android.md) for build
-and licensing details.
+- **Word** uses the PDF reader with thumbnails, search results grouped by page,
+  a heading outline when available, and local bookmarks.
+- **Excel** opens to a cell grid with sheet tabs, fixed row and column labels,
+  **Go to cell**, and range copying. **Print layout** shows LibreOffice's
+  paginated output.
+- **PowerPoint** offers thumbnails, fit-to-screen zoom, and full-screen,
+  one-slide-per-swipe presentation mode.
+- **Plain text** opens directly in Flutter with word wrap, adjustable text size,
+  line numbers, and search.
+
+Office viewing is offline and read-only. Cancel an in-progress conversion,
+share the original, or choose **Save as PDF** from a paginated Office preview.
+Input files up to 32 MB are supported. See the [LibreOffice integration notes](docs/libreoffice-android.md)
+for build, storage, and licensing details.
 
 ### Security and data
 
