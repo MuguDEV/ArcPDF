@@ -2,6 +2,7 @@ import { Odr } from '/engine/index.js';
 
 let document;
 let views;
+let expectedType;
 
 function showView(position) {
   const view = views[position];
@@ -11,6 +12,10 @@ function showView(position) {
 }
 
 function listViews() {
+  if (document.fileType !== expectedType) {
+    self.postMessage({ type: 'error', message: 'The file contents do not match its extension.' });
+    return;
+  }
   views = document.listViews();
   if (views.length === 0) throw new Error('EmptyDocument');
   self.postMessage({ type: 'views', views });
@@ -33,6 +38,7 @@ async function open(theme, width) {
   const odr = await Odr.load();
   const format = odr.fileTypes().find(type => type.name === extension);
   if (!format) throw new Error('Unsupported file extension');
+  expectedType = format.fileType;
   const bytes = new Uint8Array(await response.arrayBuffer());
   document = odr.open(bytes, {
     name: `document.${extension}`,
@@ -47,9 +53,8 @@ async function open(theme, width) {
     spreadsheetCellLimit: 100000,
   });
 
-  if (document.fileType !== format.fileType) {
-    self.postMessage({ type: 'error', message: 'The file contents do not match its extension.' });
-  } else if (document.isPasswordEncrypted()) {
+  // Encrypted OOXML uses a generic container until the contents are decrypted.
+  if (document.isPasswordEncrypted()) {
     self.postMessage({ type: 'password' });
   } else {
     listViews();
