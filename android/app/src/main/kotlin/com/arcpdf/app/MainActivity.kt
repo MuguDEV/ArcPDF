@@ -26,13 +26,13 @@ class MainActivity : FlutterFragmentActivity() {
     private var readerSpeech: TextToSpeech? = null
     private var readerSpeechChannel: MethodChannel? = null
     private var ocrModuleChannel: OcrModuleChannel? = null
+    private var officeChannel: LibreOfficeChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
-        flutterEngine.platformViewsController.registry.registerViewFactory(
-            "com.arcpdf.app/office_document", OfficeDocumentViewFactory(messenger),
-        )
+        officeChannel?.dispose()
+        officeChannel = LibreOfficeChannel(this, messenger)
         ReflowOcrChannel.register(this, messenger)
         ocrModuleChannel?.dispose()
         ocrModuleChannel = OcrModuleChannel(this, messenger)
@@ -167,6 +167,8 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        officeChannel?.dispose()
+        officeChannel = null
         ReflowOcrChannel.unregister(flutterEngine.dartExecutor.binaryMessenger)
         ocrModuleChannel?.dispose()
         ocrModuleChannel = null

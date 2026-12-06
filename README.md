@@ -184,12 +184,15 @@ instead of presenting every failure as a generic error.
 
 From **Home → Menu → Open Office document**, choose a Word (`.doc`, `.docx`),
 Excel (`.xls`, `.xlsx`), PowerPoint (`.ppt`, `.pptx`), or plain text (`.txt`) file.
-The viewer runs on-device. Use the bottom navigator to move between sheets or
-slides, and **Find text** to search the current view. The document menu offers
-zoom controls, sharing the original, and opening another file. The viewer is
-read-only, and layout fidelity can vary for complex and legacy files.
-Files up to 32 MB can be opened. The viewer uses the bundled OpenDocument.core
-WebAssembly engine and requires a current Android System WebView.
+LibreOffice converts the file on-device and ArcPDF opens the resulting pages in
+its PDF rendering engine. Use the page counter to open thumbnails, pinch to
+zoom, or find and select text across the document. PowerPoint previews use
+horizontal slide navigation. Excel previews follow the workbook's print layout.
+
+The preview is read-only and supports input files up to 32 MB. ArcPDF shares
+the original file and discards the temporary PDF when you leave the reader.
+See [the LibreOffice integration notes](docs/libreoffice-android.md) for build
+and licensing details.
 
 ### Security and data
 

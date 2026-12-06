@@ -60,6 +60,12 @@ jobs:
           path: .dart_tool/hooks_runner/shared/pdfium_dart/build/chromium_*/android-*/libpdfium.so
           key: arcpdf-pdfium-v1-${{ runner.os }}-${{ inputs.abi }}-${{ hashFiles('pubspec.lock') }}
 
+      - name: Cache LibreOffice downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.gradle/caches/arcpdf-libreoffice
+          key: arcpdf-libreoffice-${{ inputs.abi }}-${{ hashFiles('android/buildSrc/src/main/kotlin/com/arcpdf/build/StageLibreOfficeTask.kt') }}
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:

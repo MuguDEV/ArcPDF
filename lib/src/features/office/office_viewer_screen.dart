@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:pdfrx/pdfrx.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../shared/theme/arc_icons.dart';
@@ -12,6 +12,8 @@ import '../../shared/utils/glass_bottom_sheet.dart';
 import '../../shared/widgets/dynamic_island_notification.dart';
 
 enum _OfficeAction { open, share, zoomIn, zoomOut }
+
+const _officeChannel = MethodChannel('com.arcpdf.app/libreoffice');
 
 class OfficeViewerScreen extends StatefulWidget {
   const OfficeViewerScreen({
@@ -61,202 +63,141 @@ class OfficeViewerScreen extends StatefulWidget {
 }
 
 class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
+  final _viewer = PdfViewerController();
   final _search = TextEditingController();
   final _password = TextEditingController();
-  MethodChannel? _channel;
-  Timer? _loadTimeout;
-  Timer? _findDelay;
-  List<String> _sections = const [];
-  int _section = 0;
-  int _preview = 0;
-  bool _busy = true;
-  bool _ready = false;
-  bool _searching = false;
-  bool _needsPassword = false;
-  bool _incorrectPassword = false;
-  bool _partial = false;
-  int? _matches;
-  int _match = 0;
+  PdfTextSearcher? _searcher;
+  String? _preview;
   String? _error;
+  bool _loading = true;
+  bool _searching = false;
+  bool _showControls = true;
+  int _page = 1;
+  int _pageCount = 0;
 
-  String get _sectionType {
-    final ext = widget.name.split('.').last.toLowerCase();
-    if (ext == 'xls' || ext == 'xlsx') return 'sheet';
-    if (ext == 'ppt' || ext == 'pptx') return 'slide';
-    return 'page';
+  bool get _slides =>
+      RegExp(r'\.pptx?$', caseSensitive: false).hasMatch(widget.name);
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_convert());
   }
 
-  String _sectionLabel(int index) {
-    final name = _sections[index].trim();
-    final kind = _sectionType;
-    return name.isEmpty
-        ? '${kind[0].toUpperCase()}${kind.substring(1)} ${index + 1}'
-        : name;
-  }
-
-  void _attach(int viewId) {
-    _channel?.setMethodCallHandler(null);
-    final channel = MethodChannel('com.arcpdf.app/office_document/$viewId');
-    _channel = channel;
-    channel.setMethodCallHandler((call) async {
-      if (!mounted || channel != _channel) return;
-      if (call.method == 'matches') {
-        if (!_searching || _busy || _search.text.trim().isEmpty) return;
-        final args = call.arguments as Map;
-        setState(() {
-          _matches = args['count'] as int;
-          _match = args['index'] as int;
-        });
+  Future<void> _convert([String? password]) async {
+    setState(() {
+      _error = null;
+      _loading = true;
+    });
+    try {
+      final path = await _officeChannel.invokeMethod<String>('convert', {
+        'path': widget.path,
+        'password': password,
+      });
+      if (!mounted) {
+        if (path != null) unawaited(_discard(path));
         return;
       }
-      if (call.method != 'document' || call.arguments is! String) return;
-      final event =
-          jsonDecode(call.arguments as String) as Map<String, dynamic>;
-      switch (event['type']) {
-        case 'views':
-          setState(() => _sections = List<String>.from(event['names'] as List));
-        case 'rendered':
-          _loadTimeout?.cancel();
-          setState(() {
-            _section = event['position'] as int;
-            _partial = event['partial'] == true;
-            _ready = true;
-            _busy = false;
-            _needsPassword = false;
-          });
-          if (_searching) _find(_search.text);
-        case 'password':
-          _loadTimeout?.cancel();
-          setState(() {
-            _needsPassword = true;
-            _incorrectPassword = event['incorrect'] == true;
-            _busy = false;
-          });
-        case 'error':
-          _fail(event['message'] as String);
+      setState(() {
+        _preview = path;
+        _error = path == null ? 'conversion' : null;
+        _loading = false;
+      });
+    } on PlatformException catch (failure) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = failure.code;
+        });
       }
-    });
-    _startTimeout();
-    unawaited(_send('start'));
+    }
   }
 
-  Future<void> _send(String method, [Object? argument]) async {
-    final channel = _channel;
+  Future<void> _discard(String path) async {
     try {
-      await channel?.invokeMethod<void>(method, argument);
+      await _officeChannel.invokeMethod<void>('discard', path);
     } on PlatformException {
-      if (mounted && channel == _channel) {
-        _fail('The document viewer could not respond. Try again.');
-      }
+      // The worker also expires abandoned previews from its cache.
+    } on MissingPluginException catch (_) {
+      // The Flutter engine may have already unregistered this channel.
     }
   }
 
-  void _startTimeout() {
-    _loadTimeout?.cancel();
-    _loadTimeout = Timer(const Duration(seconds: 35), () {
-      if (mounted) _fail('The document took too long to open.');
-    });
-  }
-
-  void _fail(String message) {
-    _loadTimeout?.cancel();
-    setState(() {
-      _error = message;
-      _busy = _ready = _needsPassword = false;
-      _searching = false;
-    });
-  }
-
-  void _retry() {
-    _channel?.setMethodCallHandler(null);
-    _channel = null;
+  void _unlock() {
+    final password = _password.text;
+    if (password.isEmpty) return;
     _password.clear();
-    _search.clear();
-    setState(() {
-      _preview++;
-      _error = null;
-      _busy = true;
-      _partial = false;
-      _sections = const [];
-      _section = 0;
-      _matches = null;
-    });
+    unawaited(_convert(password));
   }
 
-  void _openSection(int index) {
-    if (_busy || index == _section || index < 0 || index >= _sections.length) {
-      return;
+  void _pageChanged(int? page) {
+    if (mounted && page != null && _page != page) {
+      setState(() => _page = page);
     }
-    setState(() {
-      _busy = true;
-      _matches = null;
-    });
-    _startTimeout();
-    unawaited(_send('render', index));
   }
 
-  Future<void> _chooseSection() async {
+  void _ready(PdfDocument document, PdfViewerController controller) {
+    if (!mounted) return;
+    _searcher?.dispose();
+    _searcher = PdfTextSearcher(controller);
+    setState(() {
+      _pageCount = document.pages.length;
+      _page = controller.pageNumber ?? 1;
+    });
+  }
+
+  Future<void> _goTo(int page) => _viewer.goToPage(pageNumber: page);
+
+  Future<void> _showPages() async {
     final selected = await showAppBottomSheet<int>(
       context: context,
       builder: (context) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text('Go to $_sectionType',
+          Text(_slides ? 'Slides' : 'Pages',
               style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           Flexible(
             child: Material(
               type: MaterialType.transparency,
-              child: ListView.builder(
+              child: GridView.builder(
                 shrinkWrap: true,
-                itemCount: _sections.length,
-                itemBuilder: (context, index) => ListTile(
-                  selected: index == _section,
-                  leading: Text('${index + 1}'),
-                  title: Text(_sectionLabel(index)),
-                  trailing:
-                      index == _section ? const Icon(ArcIcons.selected) : null,
-                  onTap: () => Navigator.pop(context, index),
+                itemCount: _pageCount,
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: 156,
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
                 ),
+                itemBuilder: (context, index) {
+                  final page = index + 1;
+                  return OutlinedButton(
+                    onPressed: () => Navigator.pop(context, page),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: page == _page
+                          ? Theme.of(context).colorScheme.surfaceContainerHigh
+                          : null,
+                      padding: const EdgeInsets.all(8),
+                    ),
+                    child: Column(
+                      children: [
+                        Expanded(
+                          child: PdfPageView(
+                            document: _viewer.document,
+                            pageNumber: page,
+                          ),
+                        ),
+                        Text('$page', maxLines: 1),
+                      ],
+                    ),
+                  );
+                },
               ),
             ),
           ),
         ],
       ),
     );
-    if (mounted && selected != null) _openSection(selected);
-  }
-
-  void _find(String query) {
-    _findDelay?.cancel();
-    setState(() => _matches = null);
-    _findDelay = Timer(const Duration(milliseconds: 200), () {
-      if (mounted && _searching && !_busy) {
-        unawaited(_send('find', query.trim()));
-      }
-    });
-  }
-
-  void _closeSearch() {
-    _findDelay?.cancel();
-    _search.clear();
-    setState(() {
-      _searching = false;
-      _matches = null;
-    });
-    unawaited(_send('find', ''));
-  }
-
-  void _unlock() {
-    if (_password.text.isEmpty) return;
-    final password = _password.text;
-    _password.clear();
-    setState(() {
-      _busy = true;
-      _needsPassword = false;
-    });
-    _startTimeout();
-    unawaited(_send('unlock', password));
+    if (mounted && selected != null && _viewer.isReady) await _goTo(selected);
   }
 
   Future<void> _perform(_OfficeAction action) async {
@@ -275,252 +216,289 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
           }
         }
       case _OfficeAction.zoomIn:
-        await _send('zoom', true);
+        if (_viewer.isReady) await _viewer.zoomUp();
       case _OfficeAction.zoomOut:
-        await _send('zoom', false);
+        if (_viewer.isReady) await _viewer.zoomDown();
     }
+  }
+
+  void _closeSearch() {
+    _search.clear();
+    _searcher?.resetTextSearch();
+    setState(() => _searching = false);
   }
 
   @override
   void dispose() {
-    _channel?.setMethodCallHandler(null);
-    _findDelay?.cancel();
-    _loadTimeout?.cancel();
+    _searcher?.dispose();
     _search.dispose();
     _password.dispose();
+    final preview = _preview;
+    if (preview != null) unawaited(_discard(preview));
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
+    final preview = _preview;
     final titleSize = theme.textTheme.titleLarge?.fontSize ?? 22;
     final toolbarHeight = math.max(
       kToolbarHeight,
       MediaQuery.textScalerOf(context).scale(titleSize) + 20,
     );
     return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: toolbarHeight,
-        title: _searching
-            ? TextField(
-                controller: _search,
-                autofocus: true,
-                textInputAction: TextInputAction.search,
-                onChanged: _find,
-                decoration: InputDecoration(
-                  hintText: _sections.length > 1
-                      ? 'Find in $_sectionType'
-                      : 'Find in document',
-                  border: InputBorder.none,
-                  isDense: true,
-                ),
-              )
-            : Text(widget.name, overflow: TextOverflow.ellipsis),
-        actions: _searching
-            ? [
-                IconButton(
-                  icon: const Icon(ArcIcons.close),
-                  tooltip: 'Close search',
-                  onPressed: _closeSearch,
-                ),
-              ]
-            : [
-                if (_ready)
-                  IconButton(
-                    icon: const Icon(ArcIcons.search),
-                    tooltip: 'Find text',
-                    onPressed:
-                        _busy ? null : () => setState(() => _searching = true),
-                  ),
-                PopupMenuButton<_OfficeAction>(
-                  icon: const Icon(ArcIcons.more),
-                  tooltip: 'Document actions',
-                  onSelected: _perform,
-                  itemBuilder: (context) => [
-                    if (_ready) ...[
-                      const PopupMenuItem(
-                        value: _OfficeAction.zoomIn,
-                        child: Text('Zoom in'),
+      appBar: !_showControls
+          ? null
+          : AppBar(
+              toolbarHeight: toolbarHeight,
+              title: _searching
+                  ? TextField(
+                      controller: _search,
+                      autofocus: true,
+                      textInputAction: TextInputAction.search,
+                      onChanged: (value) => _searcher?.startTextSearch(value),
+                      decoration: const InputDecoration(
+                        hintText: 'Find in document',
+                        border: InputBorder.none,
+                        isDense: true,
                       ),
-                      const PopupMenuItem(
-                        value: _OfficeAction.zoomOut,
-                        child: Text('Zoom out'),
+                    )
+                  : Text(widget.name, overflow: TextOverflow.ellipsis),
+              actions: _searching
+                  ? [
+                      IconButton(
+                        icon: const Icon(ArcIcons.close),
+                        tooltip: 'Close search',
+                        onPressed: _closeSearch,
                       ),
-                      const PopupMenuItem(
-                        value: _OfficeAction.share,
-                        child: Text('Share original'),
+                    ]
+                  : [
+                      if (_pageCount > 0)
+                        IconButton(
+                          icon: const Icon(ArcIcons.search),
+                          tooltip: 'Find text',
+                          onPressed: () => setState(() => _searching = true),
+                        ),
+                      PopupMenuButton<_OfficeAction>(
+                        icon: const Icon(ArcIcons.more),
+                        tooltip: 'Document actions',
+                        onSelected: _perform,
+                        itemBuilder: (context) => [
+                          if (_pageCount > 0) ...[
+                            const PopupMenuItem(
+                              value: _OfficeAction.zoomIn,
+                              child: Text('Zoom in'),
+                            ),
+                            const PopupMenuItem(
+                              value: _OfficeAction.zoomOut,
+                              child: Text('Zoom out'),
+                            ),
+                          ],
+                          const PopupMenuItem(
+                            value: _OfficeAction.share,
+                            child: Text('Share original'),
+                          ),
+                          const PopupMenuItem(
+                            value: _OfficeAction.open,
+                            child: Text('Open another document'),
+                          ),
+                        ],
                       ),
                     ],
-                    const PopupMenuItem(
-                      value: _OfficeAction.open,
-                      child: Text('Open another document'),
-                    ),
-                  ],
-                ),
-              ],
-      ),
-      body: SafeArea(
-        top: false,
-        child: Stack(
-          children: [
-            IgnorePointer(
-              ignoring: !_ready || _busy,
-              child: ExcludeSemantics(
-                excluding: !_ready,
-                child: AndroidView(
-                  key: ValueKey(_preview),
-                  viewType: 'com.arcpdf.app/office_document',
-                  creationParams: {'path': widget.path, 'dark': dark},
-                  creationParamsCodec: const StandardMessageCodec(),
-                  onPlatformViewCreated: _attach,
-                ),
-              ),
             ),
-            if (!_ready) Positioned.fill(child: _initialState(theme)),
-          ],
-        ),
+      body: SafeArea(
+        top: !_showControls,
+        child: preview == null ? _status(theme) : _document(preview, theme),
       ),
-      bottomNavigationBar: _ready ? _readerControls(theme) : null,
+      bottomNavigationBar:
+          _showControls && _pageCount > 0 ? _navigation(theme) : null,
     );
   }
 
-  Widget _initialState(ThemeData theme) {
-    final error = _error;
-    return ColoredBox(
-      color: theme.colorScheme.surface,
-      child: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_busy) ...[
-                  const CircularProgressIndicator(),
-                  const SizedBox(height: 16),
-                  const Text('Opening document…'),
-                ] else if (_needsPassword) ...[
-                  Text('Unlock document', style: theme.textTheme.titleLarge),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: _password,
-                    obscureText: true,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    onSubmitted: (_) => _unlock(),
-                    decoration: InputDecoration(
-                      labelText: 'Document password',
-                      errorText:
-                          _incorrectPassword ? 'Incorrect password' : null,
-                    ),
+  Widget _document(String preview, ThemeData theme) {
+    return PdfViewer.file(
+      preview,
+      controller: _viewer,
+      params: PdfViewerParams(
+        onViewerReady: _ready,
+        onPageChanged: _pageChanged,
+        backgroundColor: theme.colorScheme.surfaceContainerLow,
+        pageDropShadow: null,
+        sizeDelegateProvider: const PdfViewerSizeDelegateProviderLegacy(
+          maxScale: 8,
+        ),
+        textSelectionParams: const PdfTextSelectionParams(enabled: true),
+        layoutPages: _slides ? _slideLayout : null,
+        pageAnchor: _slides ? PdfPageAnchor.all : PdfPageAnchor.top,
+        pagePaintCallbacks: [
+          if (_searcher case final searcher?)
+            searcher.pageTextMatchPaintCallback,
+        ],
+        viewerOverlayBuilder: (context, size, _) => [
+          PdfOverlayInteractionRegion(
+            onTap: (_) {
+              if (_searching) return false;
+              setState(() => _showControls = !_showControls);
+              return true;
+            },
+            child: SizedBox.fromSize(size: size),
+          ),
+        ],
+        errorBannerBuilder: (context, error, stackTrace, documentRef) =>
+            const Center(
+                child: Text('The document preview could not be read.')),
+      ),
+    );
+  }
+
+  PdfPageLayout _slideLayout(List<PdfPage> pages, PdfViewerParams params) {
+    final height =
+        pages.fold<double>(0, (h, page) => math.max(h, page.height)) +
+            params.margin * 2;
+    var left = params.margin;
+    final layouts = <Rect>[];
+    for (final page in pages) {
+      layouts.add(Rect.fromLTWH(
+        left,
+        (height - page.height) / 2,
+        page.width,
+        page.height,
+      ));
+      left += page.width + params.margin;
+    }
+    return PdfPageLayout(
+        pageLayouts: layouts, documentSize: Size(left, height));
+  }
+
+  Widget _status(ThemeData theme) {
+    final passwordRequired = _error == 'password' || _error == 'wrong_password';
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_loading) ...[
+                const CircularProgressIndicator(),
+                const SizedBox(height: 16),
+                const Text('Preparing document…'),
+              ] else if (passwordRequired) ...[
+                Text('Unlock document', style: theme.textTheme.titleLarge),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _password,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  onSubmitted: (_) => _unlock(),
+                  decoration: InputDecoration(
+                    labelText: 'Document password',
+                    errorText: _error == 'wrong_password'
+                        ? 'Incorrect password'
+                        : null,
                   ),
-                  const SizedBox(height: 12),
-                  FilledButton(onPressed: _unlock, child: const Text('Unlock')),
-                ] else if (error != null) ...[
-                  const Icon(ArcIcons.error),
-                  const SizedBox(height: 12),
-                  Text(error, textAlign: TextAlign.center),
-                  const SizedBox(height: 12),
-                  FilledButton(
-                      onPressed: _retry, child: const Text('Try again')),
-                ],
+                ),
+                const SizedBox(height: 12),
+                FilledButton(onPressed: _unlock, child: const Text('Unlock')),
+              ] else ...[
+                const Icon(ArcIcons.error),
+                const SizedBox(height: 12),
+                Text(
+                  switch (_error) {
+                    'missing' => 'The selected file is unavailable.',
+                    'size' => 'This file exceeds the 32 MB viewing limit.',
+                    'output_size' =>
+                      'This document produces a preview that is too large.',
+                    'engine' =>
+                      'LibreOffice could not start. Try opening the file again.',
+                    _ =>
+                      'This document could not be opened. It may be damaged or unsupported.',
+                  },
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: () => unawaited(_convert()),
+                  child: const Text('Try again'),
+                ),
               ],
-            ),
+            ],
           ),
         ),
       ),
     );
   }
 
-  Widget? _readerControls(ThemeData theme) {
-    if (!_busy && !_partial && !_searching && _sections.length < 2) return null;
+  Widget _navigation(ThemeData theme) {
+    final kind = _slides ? 'slide' : 'page';
+    final searcher = _searcher;
     return Material(
       color: theme.colorScheme.surfaceContainerLow,
       child: SafeArea(
         top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_busy) const LinearProgressIndicator(),
-            if (_partial)
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
-                child: Text('This sheet is too large to display in full.'),
-              ),
-            if (_searching)
-              _navigationRow(
-                previousLabel: 'Previous match',
-                nextLabel: 'Next match',
-                onPrevious: (_matches ?? 0) > 0
-                    ? () => unawaited(_send('findNext', false))
-                    : null,
-                onNext: (_matches ?? 0) > 0
-                    ? () => unawaited(_send('findNext', true))
-                    : null,
-                center: Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    switch (_matches) {
-                      null => _search.text.trim().isEmpty
-                          ? 'Enter text to find'
-                          : 'Finding matches…',
-                      0 => 'No matches',
-                      final count => '${_match + 1} of $count matches',
-                    },
-                    textAlign: TextAlign.center,
-                  ),
+        child: _searching && searcher != null
+            ? ListenableBuilder(
+                listenable: searcher,
+                builder: (context, child) => Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(ArcIcons.previous),
+                      tooltip: 'Previous match',
+                      onPressed:
+                          searcher.hasMatches ? searcher.goToPrevMatch : null,
+                    ),
+                    Expanded(
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          searcher.isSearching
+                              ? 'Finding matches…'
+                              : searcher.matches.isEmpty
+                                  ? (_search.text.trim().isEmpty
+                                      ? 'Enter text to find'
+                                      : 'No matches')
+                                  : '${(searcher.currentIndex ?? 0) + 1} of ${searcher.matches.length} matches',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(ArcIcons.next),
+                      tooltip: 'Next match',
+                      onPressed:
+                          searcher.hasMatches ? searcher.goToNextMatch : null,
+                    ),
+                  ],
                 ),
-              ),
-            if (_sections.length > 1)
-              _navigationRow(
-                previousLabel: 'Previous $_sectionType',
-                nextLabel: 'Next $_sectionType',
-                onPrevious: !_busy && _section > 0
-                    ? () => _openSection(_section - 1)
-                    : null,
-                onNext: !_busy && _section < _sections.length - 1
-                    ? () => _openSection(_section + 1)
-                    : null,
-                center: TextButton(
-                  onPressed: _busy ? null : _chooseSection,
-                  child: Text(
-                    '${_sectionLabel(_section)} · ${_section + 1}/${_sections.length}',
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+              )
+            : Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(ArcIcons.previous),
+                    tooltip: 'Previous $kind',
+                    onPressed: _page > 1 ? () => _goTo(_page - 1) : null,
                   ),
-                ),
+                  Expanded(
+                    child: TextButton(
+                      onPressed: _showPages,
+                      child: Text(
+                        '${_slides ? 'Slide' : 'Page'} $_page of $_pageCount',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(ArcIcons.next),
+                    tooltip: 'Next $kind',
+                    onPressed:
+                        _page < _pageCount ? () => _goTo(_page + 1) : null,
+                  ),
+                ],
               ),
-          ],
-        ),
       ),
-    );
-  }
-
-  Widget _navigationRow({
-    required String previousLabel,
-    required String nextLabel,
-    required VoidCallback? onPrevious,
-    required VoidCallback? onNext,
-    required Widget center,
-  }) {
-    return Row(
-      children: [
-        IconButton(
-          icon: const Icon(ArcIcons.previous),
-          tooltip: previousLabel,
-          onPressed: onPrevious,
-        ),
-        Expanded(child: center),
-        IconButton(
-          icon: const Icon(ArcIcons.next),
-          tooltip: nextLabel,
-          onPressed: onNext,
-        ),
-      ],
     );
   }
 }

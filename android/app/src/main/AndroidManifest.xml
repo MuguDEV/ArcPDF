@@ -17,6 +17,16 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:requestLegacyExternalStorage="true">
+        <processes>
+            <process />
+            <process android:process=":office">
+                <deny-permission android:name="android.permission.INTERNET" />
+            </process>
+        </processes>
+        <service android:name=".LibreOfficeService"
+            android:exported="false"
+            android:process=":office" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

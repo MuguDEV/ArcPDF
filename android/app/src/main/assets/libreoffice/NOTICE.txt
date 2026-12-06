@@ -1,0 +1,15 @@
+ArcPDF includes portions of LibreOffice Viewer 26.2.7.3, built by F-Droid.
+LibreOffice is developed by The Document Foundation and its contributors.
+The LibreOffice code is made available under the Mozilla Public License 2.0.
+Third-party components and fonts have their own notices in the corresponding
+source distributions.
+
+Corresponding source for the bundled builds, including build-dependent sources
+and license notices:
+  ARM64  https://f-droid.org/repo/org.documentfoundation.libreoffice_135_src.tar.gz
+  ARMv7  https://f-droid.org/repo/org.documentfoundation.libreoffice_134_src.tar.gz
+  x86-64 https://f-droid.org/repo/org.documentfoundation.libreoffice_133_src.tar.gz
+
+Upstream source for the Java JNI bindings, with ArcPDF’s Context adaptation
+available in this repository under android/app/src/main/java/org/libreoffice/kit:
+  https://github.com/LibreOffice/core/tree/libreoffice-26.2.7.3/android/Bootstrap

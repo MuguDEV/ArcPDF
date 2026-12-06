@@ -2,6 +2,7 @@ import com.arcpdf.build.AbiSelection
 import com.arcpdf.build.PdfiumResolver
 import com.arcpdf.build.RustIndexerSettings
 import com.arcpdf.build.RustIndexerTasks
+import com.arcpdf.build.StageLibreOfficeTask
 import com.arcpdf.build.StagePdfiumTask
 
 plugins {
@@ -71,6 +72,7 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -92,6 +94,7 @@ android {
             signingConfig = if (System.getenv("ARCPDF_KEYSTORE_PATH").isNullOrBlank()) signingConfigs.getByName("debug") else signingConfigs.getByName("arcpdfRelease")
             isMinifyEnabled = true
             isShrinkResources = true
+            proguardFiles("proguard-rules.pro")
         }
     }
 
@@ -105,8 +108,17 @@ android {
     }
 }
 
+val stageLibreOffice = tasks.register<StageLibreOfficeTask>("stageLibreOffice") {
+    abis.set(activeRustAbis.map { it.abi })
+    downloadDirectory.set(gradle.gradleUserHomeDir.resolve("caches/arcpdf-libreoffice"))
+    assets.set(layout.buildDirectory.dir("generated/libreoffice/assets"))
+    libraries.set(layout.buildDirectory.dir("generated/libreoffice/jni"))
+}
+
 androidComponents.onVariants { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(stageLibreOffice, StageLibreOfficeTask::assets)
     val jniLibs = variant.sources.jniLibs ?: return@onVariants
+    jniLibs.addGeneratedSourceDirectory(stageLibreOffice, StageLibreOfficeTask::libraries)
     val variantSuffix = variant.name.replaceFirstChar { it.uppercaseChar() }
     val flutterCompile = tasks.matching { it.name == "compileFlutterBuild$variantSuffix" }
     val stagePdfium = tasks.register<StagePdfiumTask>("stagePdfium$variantSuffix") {
@@ -147,4 +159,6 @@ dependencies {
     implementation("com.google.android.gms:play-services-base:18.5.0")
 
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
