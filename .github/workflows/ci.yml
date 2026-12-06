@@ -118,7 +118,7 @@ jobs:
         run: flutter precache --linux
 
       - name: Test
-        run: flutter test
+        run: flutter test --no-pub --reporter expanded
 
   rust-test:
     name: Rust test (native/arcpdf_indexer)

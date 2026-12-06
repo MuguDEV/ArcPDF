@@ -20,7 +20,7 @@ void main() {
   setUpAll(() async {
     final font = File.fromUri(File(Platform.resolvedExecutable)
         .uri
-        .resolve('../../material_fonts/roboto-regular.ttf'));
+        .resolve('../../material_fonts/Roboto-Regular.ttf'));
     final loader = FontLoader('Roboto')
       ..addFont(Future.value(ByteData.sublistView(await font.readAsBytes())));
     await loader.load();

@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:arcpdf/src/features/navigation/navigation_controller.dart';
+import 'package:arcpdf/src/features/pdf/application/open_tabs_provider.dart';
 import 'package:arcpdf/src/features/pdf/application/pdf_library_controller.dart';
 import 'package:arcpdf/src/features/pdf/data/pdf_scanner_service.dart';
 import 'package:arcpdf/src/features/pdf/domain/pdf_file_item.dart';
+import 'package:arcpdf/src/features/pdf/viewer/multi_tab_viewer_screen.dart';
 import 'package:arcpdf/src/features/sharing/intent_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -96,9 +98,12 @@ void main() {
   }
 
   Future<void> mount(WidgetTester tester, {bool finishSplash = true}) async {
-    await tester.pumpWidget(MaterialApp(
-      navigatorKey: service.navigatorKey,
-      home: const Scaffold(body: Text('Home')),
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        navigatorKey: service.navigatorKey,
+        home: const Scaffold(body: Text('Home')),
+      ),
     ));
     if (finishSplash) service.splashCompleter.complete();
   }
@@ -118,9 +123,12 @@ void main() {
             files: [], permissionStatus: StoragePermissionStatus.granted));
     library = RecordingLibrary(
         scanner, emptyStringBox(), emptyStringBox(), timestamps, tags);
+    final sessions = MockBox<dynamic>();
+    when(() => sessions.putAll(any())).thenAnswer((_) async {});
     navigated.clear();
     container = ProviderContainer(overrides: [
       pdfLibraryControllerProvider.overrideWith((ref) => library),
+      openTabsProvider.overrideWith((ref) => OpenTabsNotifier(sessions)),
     ]);
     final testService = Provider<IntentService>((ref) {
       final instance = IntentService(ref, viewerBuilder: (item) {
@@ -194,16 +202,33 @@ void main() {
     expect(find.text('Opened mime-only'), findsOneWidget);
   });
 
-  testWidgets('opens only the first valid PDF in a batch', (tester) async {
+  testWidgets('opens every valid PDF in a batch in its own tab',
+      (tester) async {
     final first = writePdf('first.pdf');
     final second = writePdf('second.pdf');
     await mount(tester);
     service.init();
     receiver.events.add([shared(first.path), shared(second.path)]);
     await waitForIntent(tester);
-    expect(library.opened.map((item) => item.path), [first.path]);
-    expect(find.text('Opened first.pdf'), findsOneWidget);
-    expect(find.text('Opened second.pdf'), findsNothing);
+    final paths = [first.path, second.path];
+    expect(library.opened.map((item) => item.path), paths);
+    expect(
+        container.read(openTabsProvider).tabs.map((item) => item.path), paths);
+    expect(find.byType(MultiTabViewerScreen), findsOneWidget);
+  });
+
+  testWidgets('a history write failure does not prevent opening shared tabs',
+      (tester) async {
+    final first = writePdf('first.pdf');
+    final second = writePdf('second.pdf');
+    library.failHistory = true;
+    await mount(tester);
+    service.init();
+    receiver.events.add([shared(first.path), shared(second.path)]);
+    await waitForIntent(tester);
+    expect(container.read(openTabsProvider).tabs.map((item) => item.path),
+        [first.path, second.path]);
+    expect(find.byType(MultiTabViewerScreen), findsOneWidget);
   });
 
   testWidgets('initial and stream errors do not break later incoming files',

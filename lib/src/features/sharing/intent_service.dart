@@ -27,18 +27,17 @@ final intentServiceProvider = Provider<IntentService>((ref) {
 
 class IntentService {
   IntentService(this.ref, {Widget Function(PdfFileItem)? viewerBuilder})
-      : _viewerBuilder = viewerBuilder ?? _defaultViewer {
+      : _viewerBuilder = viewerBuilder {
     if (ref.read(splashDoneProvider)) {
       splashCompleter.complete();
     }
   }
 
-  static Widget _defaultViewer(PdfFileItem item) => PdfViewerScreen(item: item);
   static const _shareImportChannel =
       MethodChannel('com.arcpdf.app/share_import');
 
   final Ref ref;
-  final Widget Function(PdfFileItem) _viewerBuilder;
+  final Widget Function(PdfFileItem)? _viewerBuilder;
   StreamSubscription<List<SharedMediaFile>>? _intentDataStreamSubscription;
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
   final Completer<void> splashCompleter = Completer<void>();
@@ -184,20 +183,30 @@ class IntentService {
       if (navigator != null && navigator.mounted) break;
     }
     if (_disposed || navigator == null || !navigator.mounted) return;
-    try {
-      for (final item in items) {
+    for (final item in items) {
+      if (_disposed) return;
+      try {
         await ref.read(pdfLibraryControllerProvider.notifier).markRecent(item);
-        if (items.length > 1) {
-          ref.read(openTabsProvider.notifier).openTab(item);
-        }
+      } catch (_) {
+        debugPrint('Incoming PDF recent history could not be saved.');
       }
-    } catch (_) {
-      debugPrint('Incoming PDF recent history could not be saved.');
     }
     if (_disposed || !navigator.mounted) return;
-    final page = items.length == 1
-        ? _viewerBuilder(items.first)
-        : const MultiTabViewerScreen();
+    final viewerBuilder = _viewerBuilder;
+    final Widget page;
+    if (items.length == 1) {
+      page = viewerBuilder?.call(items.single) ??
+          PdfViewerScreen(item: items.single);
+    } else {
+      final tabs = ref.read(openTabsProvider.notifier);
+      for (final item in items) {
+        tabs.openTab(item);
+      }
+      page = MultiTabViewerScreen(
+        viewerBuilder:
+            viewerBuilder == null ? null : (_, item) => viewerBuilder(item),
+      );
+    }
     unawaited(
         navigator.push<void>(MaterialPageRoute<void>(builder: (_) => page)));
   }
