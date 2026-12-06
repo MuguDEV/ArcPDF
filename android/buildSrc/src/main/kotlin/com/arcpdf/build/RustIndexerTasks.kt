@@ -1,7 +1,8 @@
 package com.arcpdf.build
 
 import org.gradle.api.Project
-import org.gradle.api.Task
+import org.gradle.api.file.Directory
+import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.TaskProvider
 import java.io.File
 
@@ -9,6 +10,7 @@ import java.io.File
 data class RustIndexerSettings(
     val minSdk: Int,
     val ndkVersion: String,
+    val sdkDirectory: Provider<Directory>,
 )
 
 object RustIndexerTasks {
@@ -30,23 +32,32 @@ object RustIndexerTasks {
             selectedAbis = abis.size,
             explicit = System.getenv(CargoSettings.JOBS_VARIABLE) ?: System.getenv("CARGO_BUILD_JOBS"),
         )
-        val androidHome = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
         val flags = compilerFlagVariables.mapNotNull { name -> System.getenv(name)?.let { name to it } }.toMap()
+        val cargo = System.getenv("CARGO") ?: "cargo"
+        val cargoVersion = project.providers.exec {
+            workingDir(crateDir)
+            commandLine(cargo, "-Vv")
+        }.standardOutput.asText
+        val rustVersion = project.providers.exec {
+            workingDir(crateDir)
+            commandLine(System.getenv("RUSTC") ?: "rustc", "-Vv")
+        }.standardOutput.asText
         val features = System.getenv("ARCPDF_CARGO_FEATURES")
             ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
 
         val tasks = abis.associateWith { abi ->
             project.tasks.register(abi.taskName, BuildRustAbiTask::class.java) {
-                description = "Builds libarcpdf_indexer.so and stages libpdfium.so for ${abi.abi}"
+                description = "Builds libarcpdf_indexer.so for ${abi.abi}"
                 this.abi.set(abi.abi)
                 rustTarget.set(abi.rustTarget)
                 clangPrefix.set(abi.clangPrefix)
                 minSdk.set(settings.minSdk)
                 ndkVersion.set(settings.ndkVersion)
-                cargoExecutable.set(System.getenv("CARGO") ?: "cargo")
-                cargoFeatures.set(features)
+                cargoExecutable.set(cargo)
+                toolchainVersion.set(cargoVersion.zip(rustVersion) { cargoInfo, rustInfo -> cargoInfo + rustInfo })
+                cargoFeatures.set(features.sorted())
                 compilerFlags.set(flags)
-                if (androidHome != null) this.androidHome.set(androidHome)
+                sdkPath.set(settings.sdkDirectory.map { it.asFile.absolutePath })
                 crateDirectory.set(crateDir)
                 cargoTargetDirectory.set(CargoSettings.targetDirectory(repoRoot, targetDirOverride, abi.rustTarget))
                 cargoJobs.set(jobs)
@@ -60,10 +71,6 @@ object RustIndexerTasks {
                     File(repoRoot, ".cargo/config.toml"),
                     File(repoRoot, ".cargo/config"),
                 )
-                pdfiumRevision.set(project.provider { PdfiumResolver.revision(repoRoot) })
-                pdfiumLibrary.set(
-                    project.layout.file(project.provider { PdfiumResolver.libraryPath(repoRoot, abi.pdfiumArch) }),
-                )
                 outputDirectory.set(project.layout.buildDirectory.dir("generated/rustJni/${abi.abi}"))
             }
         }
@@ -74,6 +81,4 @@ object RustIndexerTasks {
         }
         return tasks
     }
-
-    fun aggregate(project: Project): TaskProvider<Task> = project.tasks.named("buildRustIndexer")
 }

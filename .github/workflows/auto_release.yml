@@ -10,9 +10,8 @@ name: ArcPDF Release
 # Cache mechanisms, one per category: Flutter (subosito/flutter-action),
 # Gradle (gradle/actions/setup-gradle), Rust (Swatinem/rust-cache, one step per ABI with
 # keys arcpdf-arm64, arcpdf-armv7, arcpdf-x64 mapped to .arc-build/cargo-target/<triple>).
-# setup-java has no cache. The three APK/AAB
-# builds in the build job use identical flags apart from packaging mode, so
-# Gradle and Cargo outputs are reused within the runner.
+# setup-java has no cache. One APK assemble produces all four APKs. The AAB
+# reuses the same Flutter release and native outputs.
 #
 # Rust toolchain pin: 1.92.0, the compiler the committed Cargo.lock was last
 # built and tested with (no rust-toolchain file exists in the repo).
@@ -47,6 +46,8 @@ env:
 
 jobs:
   build:
+    # Manual release runs also publish to Main, so build only its source.
+    if: github.ref == 'refs/heads/Main'
     name: Build signed release files
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -72,6 +73,12 @@ jobs:
           flutter-version: '3.47.9'
           channel: stable
           cache: true
+
+      - name: Cache PDFium native assets
+        uses: actions/cache@v4
+        with:
+          path: .dart_tool/hooks_runner/shared/pdfium_dart/build/chromium_*/android-*/libpdfium.so
+          key: arcpdf-pdfium-v1-${{ runner.os }}-all-${{ hashFiles('pubspec.lock') }}
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -245,40 +252,14 @@ jobs:
 
           echo "Production signing configured"
 
-      - name: Build signed universal APK
+      - name: Build signed universal and per-ABI APKs
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
         run: |
-          set -euo pipefail
-
-          flutter build apk \
-            --release \
-            --target-platform android-arm,android-arm64,android-x64 \
-            --build-name='${{ steps.version.outputs.version }}' \
-            --build-number='${{ github.run_number }}' \
-            --obfuscate \
-            --split-debug-info=build/symbols/universal
-
-          mkdir -p build/universal
-
-          cp \
-            build/app/outputs/flutter-apk/app-release.apk \
-            build/universal/app-universal-release.apk
-
-          test -s build/universal/app-universal-release.apk
-
-      - name: Build signed per-ABI APKs
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          flutter build apk \
-            --release \
-            --split-per-abi \
-            --target-platform android-arm,android-arm64,android-x64 \
-            --build-name='${{ steps.version.outputs.version }}' \
-            --build-number='${{ github.run_number }}' \
-            --obfuscate \
-            --split-debug-info=build/symbols/split
+          tool/build_android.sh full --no-pub \
+            --build-name="$VERSION" --build-number="$BUILD_NUMBER"
 
       - name: Build signed Android App Bundle
         shell: bash
@@ -286,12 +267,13 @@ jobs:
           set -euo pipefail
 
           flutter build appbundle \
+            --no-pub \
             --release \
             --target-platform android-arm,android-arm64,android-x64 \
             --build-name='${{ steps.version.outputs.version }}' \
             --build-number='${{ github.run_number }}' \
             --obfuscate \
-            --split-debug-info=build/symbols/bundle
+            --split-debug-info=build/symbols/full
 
       - name: Package release files
         shell: bash
@@ -303,7 +285,7 @@ jobs:
           mkdir -p release
 
           cp \
-            build/universal/app-universal-release.apk \
+            build/app/outputs/flutter-apk/app-release.apk \
             "release/ArcPDF-$tag-universal.apk"
 
           for abi in arm64-v8a armeabi-v7a x86_64; do
@@ -456,11 +438,19 @@ jobs:
 
             unzip -Z1 "$apk" > "$file_list"
 
+            actual_abis="$(awk -F / '$1 == "lib" && $3 ~ /\.so$/ {print $2}' "$file_list" | sort -u)"
+            if [[ "$actual_abis" != "$(printf '%s\n' $abis | sort)" ]]; then
+              echo "::error::Unexpected ABIs in $apk: $actual_abis"
+              exit 1
+            fi
+
+            "$ARCPDF_BUILD_TOOLS_DIR/zipalign" -c -P 16 4 "$apk"
             for abi in $abis; do
               for lib in \
                 libarcpdf_indexer.so \
                 libpdfium.so \
-                libflutter.so; do
+                libflutter.so \
+                libapp.so; do
 
                 if ! grep -Fxq \
                   "lib/$abi/$lib" \
@@ -476,25 +466,16 @@ jobs:
 
             "$signer" verify --verbose "$apk"
 
-            cert_output="$("$signer" verify \
-              --print-certs "$apk")"
-
-            actual="$(
-              printf '%s\n' "$cert_output" |
-              sed -nE \
-                's/^[[:space:]]*Signer #1 certificate SHA-256 digest:[[:space:]]*//p' |
-              tr '[:upper:]' '[:lower:]' |
-              tr -d ':[:space:]'
-            )"
-
-            if [[ ! "$actual" =~ ^[0-9a-f]{64}$ ]]; then
-              echo "::error::Unable to parse APK certificate digest"
-              printf '%s\n' "$cert_output"
-              exit 1
-            fi
-
-            echo "Expected SHA256: $expected"
-            echo "Actual SHA256:   $actual"
+            actual="$("$signer" verify --print-certs "$apk" |
+              python3 -c '
+          import sys
+          sys.path.insert(0, "tool")
+          from apk_packaging_validate import signer_cert_digests
+          certs = signer_cert_digests(sys.stdin.read())
+          if len(certs) != 1:
+              raise SystemExit(f"Expected one APK signing certificate, found {len(certs)}")
+          print(certs[0])
+          ')"
 
             if [[ "$actual" != "$expected" ]]; then
               echo "::error::Signing certificate mismatch for $apk"

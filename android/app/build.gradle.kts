@@ -1,6 +1,8 @@
 import com.arcpdf.build.AbiSelection
+import com.arcpdf.build.PdfiumResolver
 import com.arcpdf.build.RustIndexerSettings
 import com.arcpdf.build.RustIndexerTasks
+import com.arcpdf.build.StagePdfiumTask
 
 plugins {
     id("com.android.application")
@@ -26,19 +28,35 @@ if (compressNativeLibsRequested && bundleTaskRequested) {
 // ARCPDF_ABIS (property or environment) and Flutter's target-platform decide the ABIs. Unknown
 // ABIs and sets that disagree fail the build; unrestricted builds use every supported ABI.
 val activeRustAbis = AbiSelection.resolve(project).abis
+val includeUniversalApk = providers.gradleProperty("ARCPDF_UNIVERSAL_APK").orNull == "true"
+if (includeUniversalApk) {
+    require(providers.gradleProperty("split-per-abi").orNull == "true" && !bundleTaskRequested) {
+        "ARCPDF_UNIVERSAL_APK requires an APK build with --split-per-abi."
+    }
+}
 
 // One independent, incremental task per selected ABI (buildRustIndexerArm64,
 // buildRustIndexerArmV7, buildRustIndexerX64), each with its own output directory.
 val rustIndexerTasks = RustIndexerTasks.register(
     project,
     activeRustAbis,
-    RustIndexerSettings(minSdk = flutter.minSdkVersion, ndkVersion = flutter.ndkVersion),
+    RustIndexerSettings(
+        minSdk = flutter.minSdkVersion,
+        ndkVersion = flutter.ndkVersion,
+        sdkDirectory = androidComponents.sdkComponents.sdkDirectory,
+    ),
 )
 
 android {
     namespace = "com.arcpdf.app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
+
+    // Flutter configures the ABI splits as it applies its plugin. Add an unfiltered
+    // output to the same variant so all four APKs share compilation and signing.
+    if (includeUniversalApk) {
+        splits.abi.isUniversalApk = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -77,10 +95,6 @@ android {
         }
     }
 
-    rustIndexerTasks.values.forEach { task ->
-        sourceSets.getByName("main").jniLibs.srcDir(task.flatMap { it.outputDirectory })
-    }
-
     packaging {
         jniLibs {
             useLegacyPackaging = compressNativeLibs
@@ -91,16 +105,25 @@ android {
     }
 }
 
-// pdfium_dart downloads libpdfium.so from Flutter's native-assets hook inside
-// compileFlutterBuild<Variant>. Run that task before the Rust task snapshots its
-// PDFium input, then stage the Rust/PDFium output before AGP merges JNI folders.
-// Wiring preBuild to buildRustIndexer would run in the opposite order.
-val flutterCompileTasks = tasks.matching { it.name.startsWith("compileFlutterBuild") }
-rustIndexerTasks.values.forEach { rustTask ->
-    rustTask.configure { dependsOn(flutterCompileTasks) }
-}
-tasks.matching { it.name.matches(Regex("""merge.+JniLibFolders""")) }.configureEach {
-    dependsOn(RustIndexerTasks.aggregate(project))
+androidComponents.onVariants { variant ->
+    val jniLibs = variant.sources.jniLibs ?: return@onVariants
+    val variantSuffix = variant.name.replaceFirstChar { it.uppercaseChar() }
+    val flutterCompile = tasks.matching { it.name == "compileFlutterBuild$variantSuffix" }
+    val stagePdfium = tasks.register<StagePdfiumTask>("stagePdfium$variantSuffix") {
+        dependsOn(flutterCompile)
+        // Flutter may omit compilation for variants outside the requested build.
+        onlyIf { !flutterCompile.isEmpty() }
+        abis.set(activeRustAbis.map { it.abi })
+        val repoRoot = rootProject.file("..")
+        pdfiumLibraries.from(provider {
+            activeRustAbis.map { PdfiumResolver.libraryPath(repoRoot, it.pdfiumArch) }
+        })
+        outputDirectory.set(layout.buildDirectory.dir("generated/pdfiumJni/${variant.name}"))
+    }
+    jniLibs.addGeneratedSourceDirectory(stagePdfium, StagePdfiumTask::outputDirectory)
+    rustIndexerTasks.values.forEach { task ->
+        jniLibs.addGeneratedSourceDirectory(task) { it.outputDirectory }
+    }
 }
 
 flutter {

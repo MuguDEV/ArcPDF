@@ -178,8 +178,6 @@ jobs:
     if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    # Not yet run on GitHub. Informational until it has passed once.
-    continue-on-error: true
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -214,9 +212,8 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             'platforms;android-36' 'build-tools;36.0.0' < <(yes) > /dev/null
 
-      # The Rust indexer build is excluded: unit tests do not need native libraries.
       - name: App unit tests
-        run: gradle -p android :app:testDebugUnitTest -x buildRustIndexer --no-daemon
+        run: gradle -p android :app:testDebugUnitTest --no-daemon
 
   python-test:
     name: Python validator tests

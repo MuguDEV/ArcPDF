@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-242424"></a>
-  <img alt="Flutter" src="https://img.shields.io/badge/Flutter-3.41%2B-242424">
+  <img alt="Flutter" src="https://img.shields.io/badge/Flutter-3.47.9-242424">
   <img alt="Android 7.0+" src="https://img.shields.io/badge/Android-7.0%2B-242424">
   <img alt="Current version" src="https://img.shields.io/badge/version-1.5.3-242424">
 </p>
@@ -243,14 +243,13 @@ certification. Known security work is listed under [Known limitations](#known-li
 
 ### Requirements
 
-- Flutter 3.41 or a compatible newer stable SDK.
+- Flutter 3.47.9, the stable version used in CI.
 - Dart supported by `pubspec.yaml` (`>=3.3.0 <4.0.0`).
 - JDK 17 or newer supported by the selected Flutter/Gradle combination.
 - Android SDK, platform tools, and the NDK version selected by Flutter.
 - Rust stable with the `aarch64-linux-android`, `armv7-linux-androideabi` and
   `x86_64-linux-android` targets (set `ARCPDF_ABIS=arm64-v8a` to build one ABI).
-- A Linux x86-64 build host for the current native Android task. The Gradle task
-  currently resolves the Linux NDK toolchain directly.
+- The Android NDK toolchain for your Linux, macOS, or Windows build host.
 
 ### Clone and prepare
 
@@ -259,7 +258,7 @@ git clone https://github.com/MuguDEV/arcpdf.git
 cd arcpdf
 flutter pub get
 flutter pub run build_runner build --delete-conflicting-outputs
-rustup target add aarch64-linux-android
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 ```
 
 ### Run during development
@@ -270,26 +269,34 @@ flutter run
 
 ### Build a release
 
+From the repository root, install the three Rust Android targets and build all
+four APKs in one Gradle assemble:
+
 ```bash
-# Universal APK
-flutter build apk --release --target-platform android-arm,android-arm64,android-x64
-# Per-ABI APKs
-flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64,android-x64
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+tool/build_android.sh full
 ```
 
-For a single ABI, pass the matching `--target-platform` and set
-`ARCPDF_ABIS` (for example `ARCPDF_ABIS=arm64-v8a`).
+On PowerShell, run `./tool/build_android.ps1 full` after installing the targets.
 
-The Android Gradle task builds `native/arcpdf_indexer`, copies its shared
-library, and packages the matching PDFium library. `ANDROID_HOME` or
-`ANDROID_SDK_ROOT` must be defined. Set `CARGO` to a non-default Cargo
-executable or `ARCPDF_RUST_TARGET_DIR` to move Rust build output when needed.
+| File in `build/app/outputs/flutter-apk/` | Supported devices |
+| --- | --- |
+| `app-release.apk` | Universal APK covering all three supported ABIs |
+| `app-arm64-v8a-release.apk` | 64-bit ARM |
+| `app-armeabi-v7a-release.apk` | 32-bit ARM |
+| `app-x86_64-release.apk` | 64-bit x86 |
 
-> [!WARNING]
-> `android/app/build.gradle.kts` currently uses the debug signing configuration
-> for release builds. Configure a private upload keystore outside the repository
-> before distributing through Google Play. Never commit keystores, passwords,
-> `key.properties`, access tokens, or `local.properties`.
+Use `tool/build_android.sh preview` for a smaller ARM64-only release build or
+`tool/build_android.sh debug` for an ARM64 debug build. On Linux, run
+`tool/setup_android_sdk.sh` to install missing SDK packages. Re-running the
+build from the same checkout reuses Gradle and Cargo outputs. The Android
+build stages the matching PDFium libraries automatically.
+
+Local release APKs use the Android debug key by default. To use your own key,
+set `ARCPDF_KEYSTORE_PATH`, `ARCPDF_STORE_PASSWORD`, `ARCPDF_KEY_ALIAS` and
+`ARCPDF_KEY_PASSWORD` in the build environment. The release workflow also
+produces a signed Android App Bundle for Play distribution. See the
+[Android build and cache documentation](docs/optimization/PHASE_02_5_BUILD_SPEED.md).
 
 ## Testing and performance
 

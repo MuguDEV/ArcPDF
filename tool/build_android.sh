@@ -4,9 +4,7 @@
 #   debug              arm64-v8a debug APK
 #   preview            arm64-v8a release APK, split per ABI, obfuscated
 #   preview-compressed preview with ARCPDF_COMPRESS_NATIVE_LIBS=true
-#   full               all ABIs, release flags as preview
-# flutter pub get runs only when pubspec.yaml or pubspec.lock changed since the
-# last successful resolution (hash stored in .arc-build). flutter clean is never run.
+#   full               universal release APK and all three per-ABI release APKs
 set -euo pipefail
 
 mode="${1:-}"
@@ -19,56 +17,24 @@ shift
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-state_dir="$repo_root/.arc-build"
-hash_file="$state_dir/pubspec.hash"
-mkdir -p "$state_dir"
-
-hash_cmd() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$@"
-  else
-    shasum -a 256 "$@"
-  fi
-}
-
-current_hash() {
-  local f
-  for f in pubspec.yaml pubspec.lock; do
-    [[ -f "$f" ]] && hash_cmd "$f" | awk '{print $1}' || echo missing
-  done | tr '\n' ' '
-}
-
-want="$(current_hash)"
-have=""
-[[ -f "$hash_file" ]] && have="$(cat "$hash_file")"
-
-pub_flag=()
-if [[ "$want" != "$have" || ! -f .dart_tool/package_config.json ]]; then
-  echo "pubspec changed or not resolved: running flutter pub get"
-  flutter pub get
-  printf '%s' "$want" >"$hash_file"
-fi
-# Resolution succeeded (or was already current), so skip implicit pub get.
-pub_flag=(--no-pub)
-
 release_flags=(--release --target-platform android-arm64 --split-per-abi
   --obfuscate --split-debug-info=build/symbols/preview)
 
 case "$mode" in
   debug)
-    ARCPDF_ABIS=arm64-v8a flutter build apk --debug --target-platform android-arm64 "${pub_flag[@]}" "$@"
+    ARCPDF_ABIS=arm64-v8a flutter build apk --debug --target-platform android-arm64 "$@"
     ;;
   preview)
-    ARCPDF_ABIS=arm64-v8a flutter build apk "${release_flags[@]}" "${pub_flag[@]}" "$@"
+    ARCPDF_ABIS=arm64-v8a flutter build apk "${release_flags[@]}" "$@"
     ;;
   preview-compressed)
     ARCPDF_ABIS=arm64-v8a ARCPDF_COMPRESS_NATIVE_LIBS=true \
-      flutter build apk "${release_flags[@]}" "${pub_flag[@]}" "$@"
+      flutter build apk "${release_flags[@]}" "$@"
     ;;
   full)
-    ARCPDF_ABIS="${ARCPDF_ABIS:-arm64-v8a,armeabi-v7a,x86_64}" \
+    ARCPDF_ABIS=arm64-v8a,armeabi-v7a,x86_64 ORG_GRADLE_PROJECT_ARCPDF_UNIVERSAL_APK=true \
       flutter build apk --release --target-platform android-arm,android-arm64,android-x64 \
-      --split-per-abi --obfuscate --split-debug-info=build/symbols/full "${pub_flag[@]}" "$@"
+      --split-per-abi --obfuscate --split-debug-info=build/symbols/full "$@"
     ;;
   *)
     echo "unknown mode: $mode" >&2

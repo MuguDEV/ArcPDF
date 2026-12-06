@@ -1,9 +1,9 @@
 name: Packaging comparison (experimental)
 
 # Builds the same commit twice, with modern (A) and compressed (B) native
-# library packaging, then validates the result in a separate job. ARM64 only by
-# default; all_abis adds the other ABIs and universal APKs; compare_aab adds the
-# AAB comparison. The build job uploads the APKs (and AABs) with provenance and
+# library packaging, then validates the result in a separate job. Pull requests
+# verify all APK outputs. Manual runs default to ARM64 and can include all ABIs
+# or an AAB comparison. The build job uploads the APKs (and AABs) with provenance and
 # checksums, so a failed validation job can be re-run alone without recompiling.
 # After a validator-only change, use packaging_validate.yml with the run id of
 # an earlier successful build instead of rebuilding. Non-publishing: no
@@ -74,6 +74,12 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Cache PDFium native assets
+        uses: actions/cache@v4
+        with:
+          path: .dart_tool/hooks_runner/shared/pdfium_dart/build/chromium_*/android-*/libpdfium.so
+          key: arcpdf-pdfium-v1-${{ runner.os }}-${{ (github.event_name == 'pull_request' || inputs.all_abis) && 'all' || 'arm64' }}-${{ hashFiles('pubspec.lock') }}
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -84,7 +90,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: ${{ inputs.all_abis && 'aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android' || 'aarch64-linux-android' }}
+          targets: ${{ (github.event_name == 'pull_request' || inputs.all_abis) && 'aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android' || 'aarch64-linux-android' }}
 
       - name: Cache Rust (arm64)
         uses: Swatinem/rust-cache@v2
@@ -95,7 +101,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/Main' }}
 
       - name: Cache Rust (armv7)
-        if: ${{ inputs.all_abis }}
+        if: ${{ (github.event_name == 'pull_request' || inputs.all_abis) }}
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: native/arcpdf_indexer -> ../../.arc-build/cargo-target/armv7-linux-androideabi
@@ -104,7 +110,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/Main' }}
 
       - name: Cache Rust (x64)
-        if: ${{ inputs.all_abis }}
+        if: ${{ (github.event_name == 'pull_request' || inputs.all_abis) }}
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: native/arcpdf_indexer -> ../../.arc-build/cargo-target/x86_64-linux-android
@@ -154,7 +160,7 @@ jobs:
       - name: Build variants
         shell: bash
         env:
-          ALL_ABIS: ${{ inputs.all_abis }}
+          ALL_ABIS: ${{ (github.event_name == 'pull_request' || inputs.all_abis) }}
         run: |
           set -euo pipefail
 
@@ -164,46 +170,25 @@ jobs:
           date +%s > out/build-start.txt
           sleep 1
 
+          mode=preview
           if [[ "$ALL_ABIS" == "true" ]]; then
-            platforms='android-arm,android-arm64,android-x64'
-            abis='armeabi-v7a,arm64-v8a,x86_64'
-          else
-            platforms='android-arm64'
-            abis='arm64-v8a'
+            mode=full
           fi
-          # Keep the Gradle Rust/PDFium build in line with --target-platform.
-          export ARCPDF_ABIS="$abis"
 
           build_apks() {
-            label="$1"; compress="$2"
+            local label="$1" compress="$2"
             rm -rf build/app/outputs/flutter-apk
-            ARCPDF_COMPRESS_NATIVE_LIBS="$compress" flutter build apk \
-              --release --split-per-abi \
-              --target-platform "$platforms" \
-              --build-name=0.0.0-compare \
-              --build-number=1 \
-              --obfuscate \
-              --split-debug-info="build/symbols/$label"
+            ARCPDF_COMPRESS_NATIVE_LIBS="$compress" tool/build_android.sh "$mode" \
+              --no-pub --build-name=0.0.0-compare --build-number=1
             cp -p build/app/outputs/flutter-apk/app-*-release.apk "out/$label/"
-          }
-
-          build_universal() {
-            label="$1"; compress="$2"
-            rm -rf build/app/outputs/flutter-apk
-            ARCPDF_COMPRESS_NATIVE_LIBS="$compress" flutter build apk --release \
-              --target-platform "$platforms" \
-              --build-name=0.0.0-compare --build-number=1 \
-              --obfuscate --split-debug-info="build/symbols/$label-universal"
-            cp -p build/app/outputs/flutter-apk/app-release.apk \
-              "out/$label/app-universal-release.apk"
+            if [[ "$mode" == "full" ]]; then
+              cp -p build/app/outputs/flutter-apk/app-release.apk \
+                "out/$label/app-universal-release.apk"
+            fi
           }
 
           build_apks A false
           build_apks B true
-          if [[ "$ALL_ABIS" == "true" ]]; then
-            build_universal A false
-            build_universal B true
-          fi
 
       - name: Build AABs with the switch off and on
         if: ${{ inputs.compare_aab }}
@@ -214,17 +199,17 @@ jobs:
           export ARCPDF_ABIS=arm64-v8a
           for compress in false true; do
             rm -rf build/app/outputs/bundle
-            ARCPDF_COMPRESS_NATIVE_LIBS="$compress" flutter build appbundle --release \
+            ARCPDF_COMPRESS_NATIVE_LIBS="$compress" flutter build appbundle --release --no-pub \
               --target-platform android-arm64 \
               --build-name=0.0.0-compare --build-number=1 \
-              --obfuscate --split-debug-info="build/symbols/aab-$compress"
+              --obfuscate --split-debug-info=build/symbols/aab-compare
             cp -p build/app/outputs/bundle/release/app-release.aab "out/aab/app-$compress.aab"
           done
 
       - name: Record provenance and checksums
         shell: bash
         env:
-          ALL_ABIS: ${{ inputs.all_abis }}
+          ALL_ABIS: ${{ (github.event_name == 'pull_request' || inputs.all_abis) }}
           COMPARE_AAB: ${{ inputs.compare_aab }}
         run: |
           set -euo pipefail
