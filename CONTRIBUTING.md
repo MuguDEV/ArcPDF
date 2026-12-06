@@ -10,7 +10,6 @@ monochrome design.
 - For a large feature, security migration, storage change, or new dependency,
   open a proposal before implementation.
 - Never use real private PDFs in committed tests or screenshots.
-- Read `AGENTS.md` and the Android UI skill when working on Flutter/Android UI.
 
 ## Development setup
 
@@ -71,9 +70,11 @@ Do not upgrade the toolchain as part of an unrelated feature.
 Run the checks relevant to your change:
 
 ```bash
-flutter analyze
-flutter test
-cargo test --manifest-path native/arcpdf_indexer/Cargo.toml
+flutter pub get
+flutter analyze --no-pub
+flutter test --no-pub --reporter expanded
+cargo test --locked --manifest-path native/arcpdf_indexer/Cargo.toml
+python3 -m unittest discover -s tool/tests
 git diff --check
 ```
 
@@ -83,6 +84,11 @@ layouts, and native cache invalidation.
 
 Do not weaken a meaningful test simply to make a pull request green. Report
 pre-existing failures separately.
+
+The [CI workflow](https://github.com/MuguDEV/ArcPDF/actions/workflows/ci.yml)
+also runs Kotlin and Gradle build-logic unit tests. Build changes exercise the
+[packaging comparison workflow](https://github.com/MuguDEV/ArcPDF/actions/workflows/packaging_compare.yml).
+See the [release guide](docs/RELEASING.md) for production signing and publishing.
 
 ## Pull requests
 
