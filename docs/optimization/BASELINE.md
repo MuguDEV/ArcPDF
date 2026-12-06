@@ -103,7 +103,12 @@ Sum of all 530 entries (compressed): 46,353,562 bytes. The remaining 131,877
 bytes of the 46,485,439 file are ZIP headers, alignment padding and the APK
 signing block. Uncompressed total of all entries: 50,556,358 bytes.
 
-Native libraries together are 29,821,204 bytes (64.1 percent of the APK).
+Native libraries together are 41,421,600 bytes (89.1 percent of the APK):
+libflutter 11,763,360 + ML Kit 11,064,544 + libapp 11,010,952 + libpdfium
+6,598,376 + indexer 854,696 + dartjni 124,592 + pdfium gate 5,080.
+
+Correction: earlier revisions of this file stated 29,821,204 bytes (64.1
+percent). That figure omitted components and was wrong.
 
 `flutter_assets` detail (compressed bytes): six `LucideVariable-w100..w600.ttf`
 fonts total 1,457,296; `NOTICES.Z` 133,183; `lucide.ttf` 21,739; two identical
@@ -289,7 +294,9 @@ Facts (`android/app/build.gradle.kts`, `native/arcpdf_indexer`, release APK):
 - Gradle task `buildRustIndexer` runs `cargo build --release --target <triple>
   --locked` per ABI during `preBuild`, copies `libarcpdf_indexer.so` and the
   `libpdfium.so` found under `.dart_tool/hooks_runner/shared/pdfium_dart/build`
-  into `build/generated/rustJniLibs/<abi>`. PDFium is therefore packaged as a
+  into `build/generated/rustJniLibs/<abi>` (as audited; since Phase 2.5 the output is
+  `build/app/generated/rustJni/<abi>/<abi>/`, see
+  [PHASE_02_5_BUILD_SPEED.md](PHASE_02_5_BUILD_SPEED.md)). PDFium is therefore packaged as a
   normal JNI library because Flutter native assets are not placed in the APK.
 - All native libraries are stored uncompressed in the APK (compress type 0 in the
   ZIP directory). Uncompressed storage is the AGP default for

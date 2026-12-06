@@ -9,10 +9,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/MuguDEV/ArcPDF/actions/workflows/ci.yml?query=branch%3AMain"><img alt="CI status for static analysis and tests on Main" src="https://github.com/MuguDEV/ArcPDF/actions/workflows/ci.yml/badge.svg?branch=Main"></a>
+  <a href="https://github.com/MuguDEV/ArcPDF/releases/latest"><img alt="Latest stable release" src="https://img.shields.io/github/v/release/MuguDEV/ArcPDF"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-242424"></a>
-  <img alt="Flutter" src="https://img.shields.io/badge/Flutter-3.41%2B-242424">
+  <img alt="Flutter" src="https://img.shields.io/badge/Flutter-3.47.9-242424">
   <img alt="Android 7.0+" src="https://img.shields.io/badge/Android-7.0%2B-242424">
-  <img alt="Current version" src="https://img.shields.io/badge/version-1.5.3-242424">
 </p>
 
 ArcPDF keeps document discovery, reading history, annotations, processing, and
@@ -22,12 +23,11 @@ detection, structural PDF operations, and document reflow analysis.
 
 > [!IMPORTANT]
 > ArcPDF is under active development. Back up important documents before using
-> editing tools. Android releases include a universal APK, per-ABI APKs (arm64-v8a,
-> armeabi-v7a, x86_64) and an app bundle, and are
-> signed with a development key until production signing is configured.
+> editing tools.
 
 ## Contents
 
+- [Download and install](#download-and-install)
 - [What is new](#what-is-new)
 - [Features](#features)
 - [Architecture](#architecture)
@@ -37,6 +37,25 @@ detection, structural PDF operations, and document reflow analysis.
 - [Contributing](#contributing)
 - [Documentation](#documentation)
 - [Known limitations](#known-limitations)
+
+## Download and install
+
+ArcPDF supports Android 7.0 (API 24) and later. For most users, download
+`ArcPDF-<tag>-universal.apk` from the [latest stable release](https://github.com/MuguDEV/ArcPDF/releases/latest)
+and open it with Android's package installer. The per-ABI APKs are smaller
+downloads for devices with a known CPU architecture.
+
+| Asset suffix | Choose it for |
+| --- | --- |
+| `-universal.apk` | Any supported device, including devices with an unknown ABI |
+| `-arm64-v8a.apk` | 64-bit ARM devices |
+| `-armeabi-v7a.apk` | 32-bit ARM devices |
+| `-x86_64.apk` | 64-bit x86 devices and emulators |
+| `.aab` | Android App Bundle for distribution through Google Play |
+
+The release page also includes `SHA256SUMS.txt`. Official builds use the
+production signing key. CI preview and packaging-comparison artifacts use
+temporary keys and serve as test builds. See the [release guide](docs/RELEASING.md).
 
 ## What is new
 
@@ -54,8 +73,9 @@ documentation and website screenshots:
 - A structured reflow engine with glyph geometry, reading-order reconstruction,
   headings, paragraphs, lists, tables, figures, charts, equations, footnotes,
   repeated-header removal, source anchors, and versioned caching.
-- Selective offline OCR using bundled ML Kit Latin text recognition for scanned
-  pages identified by the layout pass.
+- Selective on-device OCR for scanned pages identified by the layout pass. It
+  uses the ML Kit Latin text recognition module delivered by Google Play
+  services (one-time download, then recognition runs offline on the device).
 - Reader layouts for continuous, single-page, and two-page viewing, plus vertical
   or horizontal navigation, fit-width, fit-page, rotation, fullscreen, and
   auto-scroll.
@@ -242,23 +262,20 @@ certification. Known security work is listed under [Known limitations](#known-li
 
 ### Requirements
 
-- Flutter 3.41 or a compatible newer stable SDK.
-- Dart supported by `pubspec.yaml` (`>=3.3.0 <4.0.0`).
-- JDK 17 or newer supported by the selected Flutter/Gradle combination.
-- Android SDK, platform tools, and the NDK version selected by Flutter.
-- Rust stable with the `aarch64-linux-android`, `armv7-linux-androideabi` and
-  `x86_64-linux-android` targets (set `ARCPDF_ABIS=arm64-v8a` to build one ABI).
-- A Linux x86-64 build host for the current native Android task. The Gradle task
-  currently resolves the Linux NDK toolchain directly.
+- Flutter 3.47.9 with its bundled Dart SDK and JDK 17, matching CI.
+- Android SDK Platform 36, Build Tools 36.0.0, Platform Tools, and NDK 28.2.13676358.
+- Rust 1.92.0, matching CI, with the Android targets for the APKs you want.
+- Clang on Linux when running Flutter tests, for the PDFium native-assets hook.
 
 ### Clone and prepare
 
 ```bash
-git clone https://github.com/MuguDEV/arcpdf.git
-cd arcpdf
+git clone https://github.com/MuguDEV/ArcPDF.git
+cd ArcPDF
+rustup toolchain install 1.92.0 --profile minimal
+rustup override set 1.92.0
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 flutter pub get
-flutter pub run build_runner build --delete-conflicting-outputs
-rustup target add aarch64-linux-android
 ```
 
 ### Run during development
@@ -269,35 +286,46 @@ flutter run
 
 ### Build a release
 
+From the repository root, build all four APKs in one Gradle assemble:
+
 ```bash
-# Universal APK
-flutter build apk --release --target-platform android-arm,android-arm64,android-x64
-# Per-ABI APKs
-flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64,android-x64
+tool/build_android.sh full
 ```
 
-For a single ABI, pass the matching `--target-platform` and set
-`ARCPDF_ABIS` (for example `ARCPDF_ABIS=arm64-v8a`).
+On PowerShell, run `./tool/build_android.ps1 full` after installing the targets.
 
-The Android Gradle task builds `native/arcpdf_indexer`, copies its shared
-library, and packages the matching PDFium library. `ANDROID_HOME` or
-`ANDROID_SDK_ROOT` must be defined. Set `CARGO` to a non-default Cargo
-executable or `ARCPDF_RUST_TARGET_DIR` to move Rust build output when needed.
+| File in `build/app/outputs/flutter-apk/` | Supported devices |
+| --- | --- |
+| `app-release.apk` | Universal APK covering all three supported ABIs |
+| `app-arm64-v8a-release.apk` | 64-bit ARM |
+| `app-armeabi-v7a-release.apk` | 32-bit ARM |
+| `app-x86_64-release.apk` | 64-bit x86 |
 
-> [!WARNING]
-> `android/app/build.gradle.kts` currently uses the debug signing configuration
-> for release builds. Configure a private upload keystore outside the repository
-> before distributing through Google Play. Never commit keystores, passwords,
-> `key.properties`, access tokens, or `local.properties`.
+Use `tool/build_android.sh preview` for a smaller ARM64-only release build or
+`tool/build_android.sh debug` for an ARM64 debug build. On Linux, run
+`tool/setup_android_sdk.sh` to install missing SDK packages. Re-running the
+build from the same checkout reuses Gradle and Cargo outputs. The Android
+build stages the matching PDFium libraries automatically.
+
+Local release APKs use the Android debug key by default. To use your own key,
+set `ARCPDF_KEYSTORE_PATH`, `ARCPDF_STORE_PASSWORD`, `ARCPDF_KEY_ALIAS` and
+`ARCPDF_KEY_PASSWORD` in the build environment. The release workflow also
+produces a signed Android App Bundle for Play distribution. See the
+[Android build and cache documentation](docs/optimization/PHASE_02_5_BUILD_SPEED.md).
 
 ## Testing and performance
 
-Run the standard checks before opening a pull request:
+The [CI workflow](https://github.com/MuguDEV/ArcPDF/actions/workflows/ci.yml)
+runs Flutter analysis and tests, Rust tests, Android Kotlin unit tests, Gradle
+build-logic tests, and Python packaging-validator tests. Run the following
+checks locally before opening a pull request:
 
 ```bash
-flutter analyze
-flutter test
-cargo test --manifest-path native/arcpdf_indexer/Cargo.toml
+flutter pub get
+flutter analyze --no-pub
+flutter test --no-pub --reporter expanded
+cargo test --locked --manifest-path native/arcpdf_indexer/Cargo.toml
+python3 -m unittest discover -s tool/tests
 git diff --check
 ```
 
@@ -339,6 +367,7 @@ credentials, signing material, or diagnostics containing user data.
 ## Documentation
 
 - [Documentation index](docs/README.md) — current documents and historical status.
+- [Release guide](docs/RELEASING.md) — signing, release workflows, and asset verification.
 - [Contributor guide](CONTRIBUTING.md) — style, testing, commits, and pull requests.
 - [UI refinement notes](docs/UI_REFINEMENT.md) — dated implementation record.
 - [Code audit](docs/CODE_AUDIT.md) — dated audit snapshot; some findings changed.
@@ -354,7 +383,6 @@ as if they were current validation.
 ## Known limitations
 
 - Android is the supported product platform.
-- Current APK packaging is ARM64-only and requires Android 7.0/API 24 or newer.
 - Whole-device discovery uses `MANAGE_EXTERNAL_STORAGE`, which requires careful
   user explanation and Google Play policy review.
 - Reflow and OCR are heuristic. Complex layouts and non-Latin scanned text may
@@ -365,8 +393,8 @@ as if they were current validation.
 - Vault/authentication code has not received an independent security audit. The
   historical audit identified authenticated-encryption, credential KDF,
   throttling, and crash-recovery work that still needs migration design.
-- Production release signing, Play distribution, and broad physical-device
-  compatibility testing are not complete.
+- Google Play distribution and broad physical-device compatibility testing are
+  outside the GitHub release validation.
 
 ## License
 

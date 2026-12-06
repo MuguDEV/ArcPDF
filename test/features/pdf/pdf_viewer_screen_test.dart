@@ -187,6 +187,25 @@ void main() {
     await tester.pump();
   }
 
+  Future<void> disposeDocument(WidgetTester tester, PdfDocument document) async {
+    // PDFium waits for in-flight renders. Let both real I/O and the widget
+    // test's fake clock progress so those renders can release the document.
+    const interval = Duration(milliseconds: 20);
+    var completed = false;
+    final disposal = expectLater(
+      document.dispose().timeout(const Duration(seconds: 10)).whenComplete(() {
+        completed = true;
+      }),
+      completes,
+    );
+    while (!completed) {
+      await tester.runAsync(() => Future<void>.delayed(interval));
+      await tester.pump(interval);
+    }
+    await disposal;
+    await tester.pump(const Duration(seconds: 1));
+  }
+
   testWidgets('opening a PDF does not initialize search before attachment',
       (tester) async {
     // This crashed in initState even for a missing file because the searcher
@@ -566,9 +585,7 @@ void main() {
         platformCalls.where(
             (call) => call.method == 'SystemChrome.setEnabledSystemUIMode'),
         isEmpty);
-    await tester.runAsync(loadedDocument.dispose);
-    // Drain pdfrx's trailing-page delay after native work has completed.
-    await tester.pump(const Duration(seconds: 1));
+    await disposeDocument(tester, loadedDocument);
     // PDFium can release its last Windows file handle on a trailing render
     // task, after document.dispose has already completed.
     for (var attempt = 0;; attempt++) {
@@ -629,8 +646,7 @@ void main() {
     expect(tester.takeException(), isNull);
     final loaded = controller.document;
     await disposeViewer(tester);
-    await tester.runAsync(loaded.dispose);
-    await tester.pump(const Duration(seconds: 1));
+    await disposeDocument(tester, loaded);
     for (var attempt = 0;; attempt++) {
       try {
         directory.deleteSync(recursive: true);
@@ -677,8 +693,7 @@ void main() {
     Future<void> close(PdfViewerController controller) async {
       final loaded = controller.document;
       await disposeViewer(tester);
-      await tester.runAsync(loaded.dispose);
-      await tester.pump(const Duration(seconds: 1));
+      await disposeDocument(tester, loaded);
     }
 
     final controller = await open();

@@ -10,6 +10,10 @@ They explain decisions made at that time but do not override current source code
   permissions, limitations, and project status.
 - [Contributor guide](../CONTRIBUTING.md) — contributor workflow and quality
   requirements.
+- [Release guide](RELEASING.md) — signed releases, downloadable assets, and
+  maintainer instructions.
+- [Android build and cache guide](optimization/PHASE_02_5_BUILD_SPEED.md) —
+  build commands, output paths, and incremental behavior.
 - [GitHub Pages source](index.html) — source for the public product site.
 - [UI refinement record](UI_REFINEMENT.md) — dated UI implementation and
   validation notes.
