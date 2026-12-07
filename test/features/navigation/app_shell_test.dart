@@ -543,7 +543,10 @@ void main() {
                 colorScheme: ColorScheme.fromSeed(
                   seedColor: Colors.grey,
                   brightness: brightness,
-                ).copyWith(surface: itemColor),
+                ).copyWith(
+                  surface: itemColor,
+                  surfaceContainerLow: itemColor,
+                ),
               ),
               home: const RepaintBoundary(
                 key: captureKey,
@@ -584,8 +587,8 @@ void main() {
           return sample!;
         }
 
-        // The lightweight dock intentionally lets the surrounding surface
-        // influence it without paying for a backdrop blur.
+        // The dock reveals either the Tools background or a scrolling card,
+        // depending on which one lies beneath the sampled pixel.
         final overRed = await sampleBar(const Color(0xFFFF0000));
         final overBlue = await sampleBar(const Color(0xFF0000FF));
         expect(overRed, isNot(overBlue));

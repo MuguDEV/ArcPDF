@@ -1,5 +1,6 @@
 import 'package:arcpdf/src/shared/theme/arc_icons.dart';
 import 'package:arcpdf/src/features/settings/settings_controller.dart';
+import 'package:arcpdf/src/features/tools/conversion_service.dart';
 import 'package:arcpdf/src/features/tools/tools_screen.dart';
 import 'package:arcpdf/src/features/tools/widgets/tool_card.dart';
 import 'package:arcpdf/src/shared/theme/arc_theme.dart';
@@ -50,7 +51,8 @@ void main() {
         'Compress PDF',
         'Edit metadata',
         'Images to PDF',
-        'PDF to Images'
+        'PDF to Images',
+        for (final tool in PdfConversion.values) tool.title,
       ]) {
         await tester.scrollUntilVisible(find.text(title), 200);
         await tester.pumpAndSettle();
