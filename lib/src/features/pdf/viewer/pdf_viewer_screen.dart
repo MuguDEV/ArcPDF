@@ -878,8 +878,9 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                                 pageNumber: match.pageNumber,
                                 duration: duration);
                           }
-                          if (!mounted || !viewer.isReady || !_isSearching)
+                          if (!mounted || !viewer.isReady || !_isSearching) {
                             return;
+                          }
                           final bounds = viewer.calcRectForRectInsidePage(
                               pageNumber: match.pageNumber, rect: match.bounds);
                           if (!viewer.visibleRect.containsRect(bounds)) {
