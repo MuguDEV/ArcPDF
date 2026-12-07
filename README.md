@@ -106,6 +106,8 @@ documentation and website screenshots:
   document categories such as books, receipts, resumes, statements, and tickets.
 - Shows favorites, recent history, reading progress, file size, location, modified
   time, encryption state, and generated thumbnails.
+- Pin PDFs from their library rows. Pinned files appear first in the flat list
+  and display their most recent reading page.
 - Supports rename, delete, share, open-with, metadata actions, tags, multi-select,
   and incoming Android `VIEW`, `SEND`, and `SEND_MULTIPLE` PDF intents.
 - Coalesces thumbnail work, bounds native concurrency, caches rendered previews,
@@ -125,7 +127,9 @@ documentation and website screenshots:
 - Vertical scrolling and horizontal page-swipe modes.
 - Pinch zoom, double-tap smart zoom, fit-width, fit-page, and page rotation.
 - Page-number entry, previous/next controls, thumbnails, and document outline.
-- Full-text search with highlighted matches and previous/next result navigation.
+- Full-text search with highlighted matches, page-numbered snippets, and
+  previous/next navigation. **Return to reading** restores the view from before
+  the first result jump.
 - Text selection with visible high-contrast handles, copy, share, highlight,
   underline, strikethrough, note, and selection-aware gesture handling.
 - Freehand ink with undo/redo history and configurable annotation colors.
@@ -242,6 +246,16 @@ Image imports support HEIC and HEIF on devices that can decode them.
 - No ArcPDF account and no document-upload service.
 - Update checks and optional Google Fonts access use the network; PDF processing
   itself is local.
+
+### In-app updates
+
+Open **Settings → What’s New** or the update banner in the library to compare
+the installed version with the latest stable release and read its notes. The
+screen shows the Markdown sections provided with the official GitHub release.
+Use the `viewer`, `library`, and `tools` pull request labels to group generated
+release notes. Unlabeled changes appear under **Other changes**.
+When an Android update APK is available, open the installer from this screen
+or use the GitHub release page.
 
 ### Interface and accessibility
 

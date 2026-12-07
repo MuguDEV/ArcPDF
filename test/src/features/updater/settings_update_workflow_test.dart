@@ -90,6 +90,17 @@ void main() {
     expect(find.byType(ArcProgressIndicator), findsNothing);
   });
 
+  testWidgets('What’s New also shows notes for an installed stable release',
+      (tester) async {
+    await mount(tester, MockClient((_) async => release('v1.4.4')));
+    await tester.ensureVisible(find.text('What’s New'));
+    await tester.tap(find.text('What’s New'));
+    await tester.pumpAndSettle();
+    expect(find.text('Latest stable release'), findsOneWidget);
+    expect(find.text('Release changes'), findsOneWidget);
+    expect(find.text('Download'), findsNothing);
+  });
+
   testWidgets('offline or unavailable check does not say latest',
       (tester) async {
     await mount(
@@ -111,12 +122,14 @@ void main() {
         findsOneWidget);
   });
 
-  testWidgets('a newer release opens its existing release dialog',
+  testWidgets('a newer release opens What’s New with both versions',
       (tester) async {
     await mount(tester, MockClient((_) async => release('v1.5.0')));
     await tapCheck(tester);
     await tester.pumpAndSettle();
     expect(find.text('Update Available'), findsOneWidget);
+    expect(find.text('What’s New'), findsOneWidget);
+    expect(find.text('v1.4.4'), findsOneWidget);
     expect(find.text('v1.5.0'), findsOneWidget);
     expect(find.text('Release changes'), findsOneWidget);
     expect(find.byType(ArcProgressIndicator), findsNothing);

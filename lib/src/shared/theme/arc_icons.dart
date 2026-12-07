@@ -96,6 +96,7 @@ abstract final class ArcIcons {
   static const IconData vault = LucideIcons.shieldCheck;
   static const IconData autoScroll = LucideIcons.moveDown;
   static const IconData bookmark = LucideIcons.bookmark;
+  static const IconData pin = LucideIcons.pin;
   static const IconData bookmarkSelected = LucideIcons.bookmarkCheck;
   static const IconData storage = LucideIcons.hardDrive;
   static const IconData horizontal = LucideIcons.arrowLeftRight;

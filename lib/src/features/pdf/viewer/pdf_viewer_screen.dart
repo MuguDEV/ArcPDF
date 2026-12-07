@@ -42,6 +42,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'arc_outline_node.dart';
 import 'reader_controls_sheet.dart';
+import 'reader_search_results.dart';
 import '../../../shared/widgets/arc_bouncy_button.dart';
 import '../../../shared/theme/arc_colors.dart';
 
@@ -68,7 +69,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver, RouteAware {
   final PdfViewerController _pdfViewerController = PdfViewerController();
   GlobalKey _viewerKey = GlobalKey();
-  PdfTextSearcher? _textSearcher;
+  PdfTextSearchSession? _textSearcher;
   late final ReadingProgressRepository _progressRepository;
   late final int _initialPage;
   late final double? _initialZoom;
@@ -108,6 +109,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
   int _rotationQuarterTurns = 0;
 
   bool _isSearching = false;
+  ({int page, Matrix4 matrix})? _searchOrigin;
+  bool _jumpedToSearchResult = false;
   PdfTextSelection? _textSelection;
   bool _drawingMode = false;
   int _annotationColor = 0xFFFFD54F;
@@ -616,6 +619,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
       if (!_showToolbar) {
         if (_isSearching) {
           _isSearching = false;
+          _searchOrigin = null;
+          _jumpedToSearchResult = false;
           _searchFocus.unfocus();
           _textSearcher?.resetTextSearch();
         }
@@ -629,7 +634,63 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
       _textSearcher?.resetTextSearch();
       return;
     }
-    _textSearcher?.startTextSearch(query);
+    _textSearcher?.startTextSearch(
+      query,
+      goToFirstMatch: false,
+      startPageNumber: _page,
+    );
+  }
+
+  void _closeSearch({bool returnToReading = false}) {
+    final origin = _searchOrigin;
+    _searchOrigin = null;
+    _jumpedToSearchResult = false;
+    _searchFocus.unfocus();
+    _searchController.clear();
+    _textSearcher?.resetTextSearch();
+    setState(() => _isSearching = false);
+    if (returnToReading && origin != null && _pdfViewerController.isReady) {
+      unawaited(_restoreSearchOrigin(origin.page, origin.matrix));
+    }
+    _scheduleHide();
+  }
+
+  Future<void> _restoreSearchOrigin(int page, Matrix4 matrix) async {
+    final viewer = _pdfViewerController;
+    await viewer.goToPage(pageNumber: page, duration: Duration.zero);
+    if (mounted && viewer.isReady && !_isSearching) {
+      await viewer.goTo(matrix, duration: Duration.zero);
+    }
+  }
+
+  void _navigateSearchResult(VoidCallback navigate) {
+    if (!_pdfViewerController.isReady) return;
+    setState(() => _jumpedToSearchResult = true);
+    _searchFocus.unfocus();
+    navigate();
+  }
+
+  Future<void> _showSearchResults(PdfTextSearchSession searcher) async {
+    _searchFocus.unfocus();
+    final query = _searchController.text;
+    final selected = await showModalBottomSheet<PdfTextSearchResult>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => ReaderSearchResults(searcher: searcher, query: query),
+    );
+    if (!mounted ||
+        selected == null ||
+        !_isSearching ||
+        _textSearcher != searcher ||
+        _searchController.text != query) {
+      return;
+    }
+    final index = searcher.matches.indexWhere((item) =>
+        item.pageNumber == selected.pageNumber && item.start == selected.start);
+    if (index >= 0) {
+      _navigateSearchResult(() => searcher.goToMatchOfIndex(index));
+    }
   }
 
   Future<String> _selectedText() async =>
@@ -800,7 +861,33 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                       // pdfrx 2.6 requires an attached, ready document here.
                       _textSearcher?.removeListener(_onSearcherChanged);
                       _textSearcher?.dispose();
-                      final searcher = PdfTextSearcher(controller);
+                      final searcher = PdfTextSearchSession(
+                        controller,
+                        contextLength: 64,
+                        onNavigateToMatch: (viewer, match) async {
+                          final reduced =
+                              MediaQuery.disableAnimationsOf(context) ||
+                                  ref
+                                      .read(settingsControllerProvider)
+                                      .lowPowerMode;
+                          final duration = reduced
+                              ? Duration.zero
+                              : const Duration(milliseconds: 180);
+                          if (viewer.pageNumber != match.pageNumber) {
+                            await viewer.goToPage(
+                                pageNumber: match.pageNumber,
+                                duration: duration);
+                          }
+                          if (!mounted || !viewer.isReady || !_isSearching)
+                            return;
+                          final bounds = viewer.calcRectForRectInsidePage(
+                              pageNumber: match.pageNumber, rect: match.bounds);
+                          if (!viewer.visibleRect.containsRect(bounds)) {
+                            await viewer.ensureVisible(bounds,
+                                duration: Duration.zero, margin: 24);
+                          }
+                        },
+                      );
                       searcher.addListener(_onSearcherChanged);
                       _textSearcher = searcher;
                       _loadWatchdog?.cancel();
@@ -1256,7 +1343,14 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     void startSearch() {
       if (!ready) return;
       _hideTimer?.cancel();
-      setState(() => _isSearching = true);
+      setState(() {
+        _searchOrigin = (
+          page: _pdfViewerController.pageNumber ?? _page,
+          matrix: Matrix4.copy(_pdfViewerController.value),
+        );
+        _jumpedToSearchResult = false;
+        _isSearching = true;
+      });
       _searchFocus.requestFocus();
     }
 
@@ -1413,7 +1507,10 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     final searcher = _textSearcher;
     final searching = searcher?.isSearching == true ||
         searcher?.pattern != _searchController.text;
-    final hasMatches = searcher?.hasMatches ?? false;
+    final matchCount = searcher?.pattern == _searchController.text
+        ? searcher?.matches.length ?? 0
+        : 0;
+    final hasMatches = matchCount > 0;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1442,13 +1539,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
           ),
           IconButton(
             tooltip: 'Close search',
-            onPressed: () {
-              _searchFocus.unfocus();
-              _searchController.clear();
-              _textSearcher?.resetTextSearch();
-              setState(() => _isSearching = false);
-              _scheduleHide();
-            },
+            onPressed: _closeSearch,
             icon: const Icon(ArcIcons.close),
           ),
         ]),
@@ -1460,7 +1551,9 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                   liveRegion: true,
                   child: Text(
                     hasMatches
-                        ? '${(searcher!.currentIndex ?? -1) + 1} of ${searcher.matches.length} matches'
+                        ? (searcher!.currentIndex == null
+                            ? '$matchCount ${matchCount == 1 ? 'match' : 'matches'}'
+                            : '${searcher.currentIndex! + 1} of $matchCount matches')
                         : searching
                             ? 'Searching…'
                             : 'No matches found',
@@ -1468,16 +1561,32 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                   )),
             ),
             IconButton(
+              tooltip: 'Show search results',
+              onPressed:
+                  hasMatches ? () => _showSearchResults(searcher!) : null,
+              icon: const Icon(ArcIcons.listNumbers),
+            ),
+            IconButton(
               tooltip: 'Previous search result',
-              onPressed: hasMatches ? searcher!.goToPrevMatch : null,
+              onPressed: hasMatches
+                  ? () => _navigateSearchResult(searcher!.goToPrevMatch)
+                  : null,
               icon: const Icon(ArcIcons.previousResult),
             ),
             IconButton(
               tooltip: 'Next search result',
-              onPressed: hasMatches ? searcher!.goToNextMatch : null,
+              onPressed: hasMatches
+                  ? () => _navigateSearchResult(searcher!.goToNextMatch)
+                  : null,
               icon: const Icon(ArcIcons.down),
             ),
           ]),
+        if (_jumpedToSearchResult)
+          TextButton.icon(
+            onPressed: () => _closeSearch(returnToReading: true),
+            icon: const Icon(ArcIcons.back),
+            label: const Text('Return to reading'),
+          ),
       ],
     );
   }

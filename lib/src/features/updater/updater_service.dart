@@ -17,10 +17,13 @@ final updaterHttpClientProvider = Provider<http.Client>((ref) {
 enum UpdateCheckStatus { updateAvailable, upToDate, unavailable, failure }
 
 class UpdateCheckResult {
-  const UpdateCheckResult(this.status, {this.release});
+  const UpdateCheckResult(this.status,
+      {this.release, this.latestRelease, this.installedVersion});
 
   final UpdateCheckStatus status;
   final GitHubRelease? release;
+  final GitHubRelease? latestRelease;
+  final String? installedVersion;
 }
 
 class GitHubReleaseAsset {
@@ -104,7 +107,7 @@ class UpdaterService {
         return const UpdateCheckResult(UpdateCheckStatus.unavailable);
       }
       final json = jsonDecode(response.body) as Map<String, dynamic>;
-      if (json['draft'] == true) {
+      if (json['draft'] == true || json['prerelease'] == true) {
         return const UpdateCheckResult(UpdateCheckStatus.unavailable);
       }
       final release = GitHubRelease.fromJson(json);
@@ -117,9 +120,12 @@ class UpdaterService {
       }
       if (_isNewerVersion(release.version, installed)) {
         return UpdateCheckResult(UpdateCheckStatus.updateAvailable,
-            release: release);
+            release: release,
+            latestRelease: release,
+            installedVersion: installed);
       }
-      return const UpdateCheckResult(UpdateCheckStatus.upToDate);
+      return UpdateCheckResult(UpdateCheckStatus.upToDate,
+          latestRelease: release, installedVersion: installed);
     } on TimeoutException {
       return const UpdateCheckResult(UpdateCheckStatus.unavailable);
     } on SocketException {

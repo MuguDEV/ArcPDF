@@ -6,6 +6,7 @@ import 'package:arcpdf/src/features/navigation/arc_nav_bar.dart';
 import 'package:arcpdf/src/features/pdf/application/open_tabs_provider.dart';
 import 'package:arcpdf/src/features/pdf/application/pdf_library_controller.dart';
 import 'package:arcpdf/src/features/pdf/data/pdf_scanner_service.dart';
+import 'package:arcpdf/src/features/pdf/data/reading_progress_repository.dart';
 import 'package:arcpdf/src/features/pdf/domain/pdf_file_item.dart';
 import 'package:arcpdf/src/features/pdf/home/home_screen.dart';
 import 'package:arcpdf/src/features/pdf/home/widgets/pdf_custom_card.dart';
@@ -29,6 +30,17 @@ import 'package:package_info_plus/package_info_plus.dart';
 class _Box<T> extends Mock implements Box<T> {}
 
 class _Scanner extends Mock implements PdfScannerService {}
+
+class _ReadingProgress extends Fake implements ReadingProgressRepository {
+  final position =
+      ValueNotifier<({int page, int? total})?>((page: 7, total: 12));
+
+  @override
+  Listenable watchReadingPosition(String path) => position;
+
+  @override
+  ({int page, int? total})? getReadingPosition(String path) => position.value;
+}
 
 class _Library extends PdfLibraryController {
   _Library(super.scanner, super.favorites, super.recents, super.timestamps,
@@ -110,6 +122,7 @@ void main() {
   late OpenTabsNotifier tabs;
   late List<PdfFileItem> items;
   late bool lowPowerMode;
+  late _ReadingProgress readingProgress;
 
   setUp(() {
     lowPowerMode = true;
@@ -137,14 +150,17 @@ void main() {
     when(() => session.put(any(), any())).thenAnswer((_) async {});
     tabs = OpenTabsNotifier(session);
     final client = MockClient((_) async => http.Response('', 404));
+    readingProgress = _ReadingProgress();
     container = ProviderContainer(overrides: [
       pdfLibraryControllerProvider.overrideWith((ref) => library),
       settingsControllerProvider
           .overrideWith((ref) => SettingsController(session)),
       openTabsProvider.overrideWith((ref) => tabs),
       updaterHttpClientProvider.overrideWithValue(client),
+      readingProgressRepositoryProvider.overrideWithValue(readingProgress),
     ]);
     addTearDown(client.close);
+    addTearDown(readingProgress.position.dispose);
     PackageInfo.setMockInitialValues(
         appName: 'ArcPDF',
         packageName: 'com.arcpdf',
@@ -216,6 +232,38 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 1));
   }
+
+  testWidgets('pins move a PDF to the top and update its reading progress',
+      (tester) async {
+    await mount(tester);
+    final gamma = find.byKey(ValueKey('list_${items.last.path}'));
+    await tester.scrollUntilVisible(gamma, 180,
+        scrollable: find.byType(Scrollable).first);
+    final pin =
+        find.descendant(of: gamma, matching: find.byTooltip('Pin to library'));
+    await Scrollable.ensureVisible(tester.element(pin), alignment: .4);
+    await tester.pumpAndSettle();
+    await tester.tap(pin.hitTestable());
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(library.state.pins, {items.last.path});
+    expect(library.state.favorites, {items.first.path});
+    final scroll = tester.state<ScrollableState>(find.byType(Scrollable).first);
+    scroll.position.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(find.text('Pinned'), findsOneWidget);
+    expect(find.text('Page 7 of 12'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Gamma')).dy,
+        lessThan(tester.getTopLeft(find.text('Alpha')).dy));
+    readingProgress.position.value = (page: 8, total: 12);
+    await tester.pump();
+    expect(find.text('Page 8 of 12'), findsOneWidget);
+    await tester.tap(find.byTooltip('Unpin from library'));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(library.state.pins, isEmpty);
+    expect(find.text('Pinned'), findsNothing);
+  });
 
   testWidgets(
       'selection is a small in-flow checked control with keyboard support',

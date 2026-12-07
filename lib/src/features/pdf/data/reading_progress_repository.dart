@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
@@ -48,6 +49,18 @@ class ReadingProgressRepository {
     final page = _pageBox.get(pdfPath) ?? 1;
     return page > 0 ? page : 1;
   }
+
+  ({int page, int? total})? getReadingPosition(String path) {
+    final page = _pageBox.get(path);
+    if (page == null || page < 1) return null;
+    return (page: page, total: getLastViewport(path)?.pageCount);
+  }
+
+  Listenable watchReadingPosition(String path) => Listenable.merge([
+        _pageBox.listenable(keys: [path]),
+        Hive.box<dynamic>(LocalBoxes.sessions)
+            .listenable(keys: ['readingViewport:$path']),
+      ]);
 
   Future<void> saveLastReadPage(String pdfPath, int page) async {
     if (page < 1) return;

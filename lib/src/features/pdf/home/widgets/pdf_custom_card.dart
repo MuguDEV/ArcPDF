@@ -7,6 +7,7 @@ import 'package:flutter_slidable/flutter_slidable.dart';
 import '../../../settings/haptic_service.dart';
 import '../../../settings/settings_controller.dart';
 import '../../application/pdf_library_controller.dart';
+import '../../data/reading_progress_repository.dart';
 import '../../domain/pdf_file_item.dart';
 import 'pdf_thumbnail.dart';
 import 'peek_overlay.dart';
@@ -20,6 +21,7 @@ class PdfCustomCard extends ConsumerStatefulWidget {
     required this.onTap,
     required this.onFavorite,
     this.onVault,
+    this.onPin,
     this.onLongPress,
     this.scrollController,
     this.selectionMode = false,
@@ -31,6 +33,7 @@ class PdfCustomCard extends ConsumerStatefulWidget {
   final VoidCallback onTap;
   final VoidCallback onFavorite;
   final VoidCallback? onVault;
+  final VoidCallback? onPin;
   final VoidCallback? onLongPress;
   final ScrollController? scrollController;
   final bool selectionMode;
@@ -47,6 +50,8 @@ class _PdfCustomCardState extends ConsumerState<PdfCustomCard> {
   Widget build(BuildContext context) {
     final isFav = ref.watch(pdfLibraryControllerProvider
         .select((s) => s.favorites.contains(widget.item.path)));
+    final isPinned = ref.watch(pdfLibraryControllerProvider
+        .select((s) => s.pins.contains(widget.item.path)));
     final tags = ref.watch(pdfLibraryControllerProvider
         .select((s) => s.tags[widget.item.path] ?? []));
     final theme = Theme.of(context);
@@ -100,6 +105,8 @@ class _PdfCustomCardState extends ConsumerState<PdfCustomCard> {
                       : TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 4),
+                if (isPinned && !widget.selectionMode)
+                  _PinnedProgress(item: widget.item),
 
                 // Location label
                 Row(
@@ -176,6 +183,14 @@ class _PdfCustomCardState extends ConsumerState<PdfCustomCard> {
             direction: expandedLayout ? Axis.horizontal : Axis.vertical,
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (!widget.selectionMode && widget.onPin != null)
+                IconButton(
+                  tooltip: isPinned ? 'Unpin from library' : 'Pin to library',
+                  isSelected: isPinned,
+                  selectedIcon: const Icon(ArcIcons.pin),
+                  icon: const Icon(ArcIcons.pin),
+                  onPressed: widget.onPin,
+                ),
               if (reduceMotion && widget.onVault != null)
                 SizedBox(
                   width: 48,
@@ -388,6 +403,33 @@ class _PdfCustomCardState extends ConsumerState<PdfCustomCard> {
   String _fileSize(int bytes) {
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+}
+
+class _PinnedProgress extends ConsumerWidget {
+  const _PinnedProgress({required this.item});
+
+  final PdfFileItem item;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final repository = ref.watch(readingProgressRepositoryProvider);
+    return ListenableBuilder(
+      listenable: repository.watchReadingPosition(item.path),
+      builder: (context, _) {
+        final position = repository.getReadingPosition(item.path);
+        final total = position?.total ?? item.pageCount;
+        final label = position == null
+            ? 'Pinned'
+            : total != null && total >= position.page
+                ? 'Page ${position.page} of $total'
+                : 'Page ${position.page}';
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Text(label, style: Theme.of(context).textTheme.labelMedium),
+        );
+      },
+    );
   }
 }
 

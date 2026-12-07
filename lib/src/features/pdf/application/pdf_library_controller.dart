@@ -47,6 +47,7 @@ class PdfLibraryState {
     this.sortField = PdfSortField.date,
     this.sortDirection = PdfSortDirection.descending,
     this.favorites = const {},
+    this.pins = const {},
     this.recents = const {},
     this.permissionStatus = StoragePermissionStatus.granted,
     this.tags = const {},
@@ -61,6 +62,7 @@ class PdfLibraryState {
   final PdfSortField sortField;
   final PdfSortDirection sortDirection;
   final Set<String> favorites;
+  final Set<String> pins;
   final Map<String, DateTime> recents; // path → openedAt
   final StoragePermissionStatus permissionStatus;
   final Map<String, List<String>> tags; // path → list of tags
@@ -75,6 +77,7 @@ class PdfLibraryState {
     PdfSortField? sortField,
     PdfSortDirection? sortDirection,
     Set<String>? favorites,
+    Set<String>? pins,
     Map<String, DateTime>? recents,
     StoragePermissionStatus? permissionStatus,
     Map<String, List<String>>? tags,
@@ -89,6 +92,7 @@ class PdfLibraryState {
       sortField: sortField ?? this.sortField,
       sortDirection: sortDirection ?? this.sortDirection,
       favorites: favorites ?? this.favorites,
+      pins: pins ?? this.pins,
       recents: recents ?? this.recents,
       permissionStatus: permissionStatus ?? this.permissionStatus,
       tags: tags ?? this.tags,
@@ -103,8 +107,9 @@ class PdfLibraryState {
 class PdfLibraryController extends StateNotifier<PdfLibraryState> {
   PdfLibraryController(this._scanner, this._favBox, this._recentsBox,
       this._timestampsBox, this._tagsBox,
-      {Ref? ref})
+      {Ref? ref, Box<dynamic>? sessions})
       : _ref = ref,
+        _sessions = sessions,
         super(const PdfLibraryState()) {
     _loadSavedState();
     // Yield to the initial UI without adding a fixed delay before the isolate scan.
@@ -138,6 +143,8 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
   final Box<String> _recentsBox;
   final Box<int> _timestampsBox;
   final Box<List<String>> _tagsBox;
+  final Box<dynamic>? _sessions;
+  static const _pinsKey = 'libraryPinnedPaths';
 
   void _loadSavedState() {
     // Migration: Wipe out old numeric keys in _favBox and _recentsBox
@@ -166,8 +173,11 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
       }
     }
 
+    final savedPins = _sessions?.get(_pinsKey);
     state = state.copyWith(
       favorites: _favBox.values.toSet(),
+      pins:
+          savedPins is List ? savedPins.whereType<String>().toSet() : const {},
       recents: recents,
       tags: tags,
     );
@@ -331,6 +341,18 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
         if (mounted) state = state.copyWith(favorites: favorites);
       });
 
+  Future<void> togglePin(PdfFileItem item) => _mutate(() async {
+        if (!mounted) return;
+        final pins = {...state.pins};
+        if (!pins.remove(item.path)) pins.add(item.path);
+        await _savePins(pins);
+        if (mounted) state = state.copyWith(pins: pins);
+      });
+
+  Future<void> _savePins(Set<String> pins) async {
+    await _sessions?.put(_pinsKey, pins.toList(growable: false));
+  }
+
   Future<void> markRecent(PdfFileItem item) => _mutate(() async {
         if (!mounted) return;
         final now = DateTime.now();
@@ -394,6 +416,9 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
           final recents = {...previous.recents};
           final tags = Map<String, List<String>>.from(previous.tags);
           if (favorites.remove(item.path)) favorites.add(newPath);
+          final pins = {...previous.pins};
+          final wasPinned = pins.remove(item.path);
+          if (wasPinned) pins.add(newPath);
           final openedAt = recents.remove(item.path);
           if (openedAt != null) recents[newPath] = openedAt;
           final fileTags = tags.remove(item.path);
@@ -405,6 +430,7 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
                   if (file.path == item.path) replacement else file
               ],
               favorites: favorites,
+              pins: pins,
               recents: recents,
               tags: tags,
             );
@@ -420,6 +446,7 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
             if (timestamp != null) await _timestampsBox.put(newPath, timestamp);
             if (fileTags != null) await _tagsBox.put(newPath, fileTags);
             await _removeMetadata(item.path);
+            if (wasPinned) await _savePins(pins);
             final ref = _ref;
             if (ref != null) {
               await ref
@@ -549,6 +576,7 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
                 .toList(growable: false),
             duplicateGroups: duplicateGroups,
             favorites: {...state.favorites}..removeAll(deleted),
+            pins: {...state.pins}..removeAll(deleted),
             recents: {...state.recents}
               ..removeWhere((path, _) => deleted.contains(path)),
             tags: {...state.tags}
@@ -556,6 +584,13 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
           );
         }
 
+        if (deleted.isNotEmpty && mounted) {
+          try {
+            await _savePins(state.pins);
+          } catch (_) {
+            AppLogger.warning('Could not save pins after duplicate cleanup');
+          }
+        }
         await Future.wait(deleted.map((path) async {
           try {
             await _removeMetadata(path);
@@ -622,12 +657,14 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
             items: state.items.where((file) => file.path != item.path).toList(),
             duplicateGroups: duplicateGroups,
             favorites: {...state.favorites}..remove(item.path),
+            pins: {...state.pins}..remove(item.path),
             recents: {...state.recents}..remove(item.path),
             tags: {...state.tags}..remove(item.path),
           );
         }
         try {
           await _removeMetadata(item.path);
+          if (mounted) await _savePins(state.pins);
           final ref = _ref;
           if (ref != null) {
             await ref
@@ -789,5 +826,8 @@ final pdfLibraryControllerProvider =
     Hive.box<int>(LocalBoxes.recentsTimestamps),
     Hive.box<List<String>>(LocalBoxes.tags),
     ref: ref,
+    sessions: Hive.isBoxOpen(LocalBoxes.sessions)
+        ? Hive.box<dynamic>(LocalBoxes.sessions)
+        : null,
   ),
 );

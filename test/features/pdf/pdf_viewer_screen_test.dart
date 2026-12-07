@@ -187,7 +187,8 @@ void main() {
     await tester.pump();
   }
 
-  Future<void> disposeDocument(WidgetTester tester, PdfDocument document) async {
+  Future<void> disposeDocument(
+      WidgetTester tester, PdfDocument document) async {
     // PDFium waits for in-flight renders. Let both real I/O and the widget
     // test's fake clock progress so those renders can release the document.
     const interval = Duration(milliseconds: 20);
@@ -506,14 +507,19 @@ void main() {
     await tester.pump();
     await tester.enterText(find.byType(TextField), 'ArcPDF');
     await tester.pump(const Duration(seconds: 3));
-    for (var i = 0;
-        i < 100 && find.byTooltip('Next search result').evaluate().isEmpty;
-        i++) {
+    final results = find.byWidgetPredicate((widget) =>
+        widget is IconButton && widget.tooltip == 'Show search results');
+    bool resultsReady() =>
+        results.evaluate().isNotEmpty &&
+        tester.widget<IconButton>(results).onPressed != null;
+    for (var i = 0; i < 100 && !resultsReady(); i++) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump(const Duration(milliseconds: 20));
     }
     expect(find.byTooltip('Next search result'), findsOneWidget);
+    expect(resultsReady(), isTrue);
+    expect(viewer.controller!.pageNumber, 2);
     expect(tester.takeException(), isNull);
     expect(
         tester
@@ -525,8 +531,20 @@ void main() {
                 .first)
             .opacity,
         1);
-    await tester.tap(find.byTooltip('Close search'));
+    await tester.tap(results);
+    await tester.pumpAndSettle();
+    expect(find.text('Search results'), findsOneWidget);
+    expect(find.textContaining('searchable page 1', findRichText: true),
+        findsOneWidget);
+    await tester.tap(find.widgetWithText(ListTile, 'Page 1').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('Search results'), findsNothing);
+    expect(find.text('Return to reading'), findsOneWidget);
+    expect(viewer.controller!.pageNumber, 1);
+    await tester.tap(find.text('Return to reading'));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(viewer.controller!.pageNumber, 2);
 
     // Fullscreen belongs to the active reader, not covered routes or old tabs.
     await selectFullscreen();

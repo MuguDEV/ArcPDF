@@ -17,6 +17,8 @@ void main() {
     late MockBox<String> mockRecentsBox;
     late MockBox<int> mockTimestampsBox;
     late MockBox<List<String>> mockTagsBox;
+    late MockBox<dynamic> mockSessionsBox;
+    late Map<String, dynamic> sessions;
     late PdfLibraryController controller;
 
     setUp(() {
@@ -25,6 +27,8 @@ void main() {
       mockRecentsBox = MockBox<String>();
       mockTimestampsBox = MockBox<int>();
       mockTagsBox = MockBox<List<String>>();
+      mockSessionsBox = MockBox<dynamic>();
+      sessions = {};
 
       when(() => mockFavBox.keys).thenReturn([]);
       when(() => mockRecentsBox.keys).thenReturn([]);
@@ -36,6 +40,12 @@ void main() {
       when(() => mockRecentsBox.delete(any())).thenAnswer((_) async {});
       when(() => mockTimestampsBox.delete(any())).thenAnswer((_) async {});
       when(() => mockTagsBox.delete(any())).thenAnswer((_) async {});
+      when(() => mockSessionsBox.get(any()))
+          .thenAnswer((call) => sessions[call.positionalArguments.single]);
+      when(() => mockSessionsBox.put(any(), any())).thenAnswer((call) async {
+        sessions[call.positionalArguments.first as String] =
+            call.positionalArguments.last;
+      });
 
       controller = PdfLibraryController(
         mockScanner,
@@ -43,10 +53,41 @@ void main() {
         mockRecentsBox,
         mockTimestampsBox,
         mockTagsBox,
+        sessions: mockSessionsBox,
       );
     });
 
     tearDown(() => controller.dispose());
+
+    test('pins persist independently and follow renamed or deleted documents',
+        () async {
+      final folder = await Directory.systemTemp.createTemp('arcpdf_pins_');
+      addTearDown(() => folder.delete(recursive: true));
+      final file = File('${folder.path}/original.pdf');
+      await file.writeAsBytes([1, 2, 3, 4]);
+      final item = PdfFileItem.fromFile(file);
+      controller.state = controller.state.copyWith(items: [item]);
+      await controller.togglePin(item);
+      expect(controller.state.pins, {item.path});
+      expect(controller.state.favorites, isEmpty);
+      expect(await controller.renameFile(item, 'renamed.pdf'), isTrue);
+      final renamed = controller.state.items.single;
+      expect(controller.state.pins, {renamed.path});
+      final reloaded = PdfLibraryController(
+        mockScanner,
+        mockFavBox,
+        mockRecentsBox,
+        mockTimestampsBox,
+        mockTagsBox,
+        sessions: mockSessionsBox,
+      );
+      expect(reloaded.state.pins, {renamed.path});
+      reloaded.dispose();
+      expect(sessions['libraryPinnedPaths'], [renamed.path]);
+      expect(await controller.deleteFile(renamed), isTrue);
+      expect(controller.state.pins, isEmpty);
+      expect(sessions['libraryPinnedPaths'], isEmpty);
+    });
 
     test('filters items correctly based on query and filter', () {
       final now = DateTime.now();

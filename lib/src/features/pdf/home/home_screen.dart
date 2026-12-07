@@ -9,7 +9,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:share_plus/share_plus.dart';
 
-import 'package:install_plugin/install_plugin.dart';
 import 'package:custom_refresh_indicator/custom_refresh_indicator.dart';
 
 import '../../../shared/widgets/empty_state.dart';
@@ -35,6 +34,7 @@ import '../../../shared/utils/glass_bottom_sheet.dart';
 import '../../../shared/widgets/sheet/app_components.dart';
 import '../../../shared/widgets/arc_pdf_mark.dart';
 import '../../updater/updater_service.dart';
+import '../../updater/whats_new_screen.dart';
 import '../../settings/settings_controller.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -75,7 +75,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   bool _bulkBusy = false;
 
   GitHubRelease? _availableUpdate;
-  bool _isDownloadingUpdate = false;
+  String? _installedVersion;
 
   @override
   void initState() {
@@ -95,58 +95,34 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   Future<void> _checkBackgroundUpdate() async {
     if (!mounted) return;
-    final release = await UpdaterService.checkForUpdates(
+    final result = await UpdaterService.checkForUpdateResult(
       client: ref.read(updaterHttpClientProvider),
     );
+    final release = result.release;
     if (release != null && mounted) {
       final settings = ref.read(settingsControllerProvider);
       if (settings.skippedUpdateVersion != release.version) {
         setState(() {
           _availableUpdate = release;
+          _installedVersion = result.installedVersion;
         });
       }
     }
   }
 
-  Future<void> _downloadAndInstallUpdate() async {
+  Future<void> _showWhatsNew() async {
     final release = _availableUpdate;
-    if (!mounted || release == null || _isDownloadingUpdate) return;
-    if (!Platform.isAndroid) {
-      DynamicIslandNotification.show(context,
-          'APK installation is Android-only. Download from Settings instead.',
-          icon: ArcIcons.error);
-      return;
-    }
-    final client = ref.read(updaterHttpClientProvider);
-    setState(() => _isDownloadingUpdate = true);
-    DynamicIslandNotification.show(context, 'Downloading update...',
-        icon: ArcIcons.download);
-    try {
-      final file = await UpdaterService.downloadUpdate(release, client: client);
-      if (!mounted || _availableUpdate?.version != release.version) return;
-      // Never open an installer after leaving the page or backgrounding the app.
-      final lifecycle = WidgetsBinding.instance.lifecycleState;
-      if ((lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
-          ModalRoute.of(context)?.isCurrent == false ||
-          !TickerMode.valuesOf(context).enabled) {
-        return;
-      }
-      DynamicIslandNotification.show(
-          context, 'Update downloaded! Opening installer...',
-          icon: ArcIcons.success);
-      final result = await InstallPlugin.install(file.path);
-      if (result is Map && result['isSuccess'] == false) {
-        throw StateError('Installer could not be opened');
-      }
-      if (mounted) setState(() => _availableUpdate = null);
-    } catch (_) {
-      if (mounted) {
-        DynamicIslandNotification.show(
-            context, 'Could not download or open the update. Please try again.',
-            icon: ArcIcons.error);
-      }
-    } finally {
-      if (mounted) setState(() => _isDownloadingUpdate = false);
+    final installed = _installedVersion;
+    if (release == null || installed == null) return;
+    final opened = await Navigator.of(context).push(MaterialPageRoute<bool>(
+      builder: (_) => WhatsNewScreen(
+        release: release,
+        installedVersion: installed,
+        updateAvailable: true,
+      ),
+    ));
+    if (mounted && opened == true && _availableUpdate == release) {
+      setState(() => _availableUpdate = null);
     }
   }
 
@@ -185,6 +161,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         ref.watch(pdfLibraryControllerProvider.select((s) => s.items));
     final favorites =
         ref.watch(pdfLibraryControllerProvider.select((s) => s.favorites));
+    final pins = ref.watch(pdfLibraryControllerProvider.select((s) => s.pins));
     final duplicateGroups = ref
         .watch(pdfLibraryControllerProvider.select((s) => s.duplicateGroups));
     // A refresh, rename, or vault move must not leave actionable stale paths.
@@ -215,6 +192,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
 
     final items = ctrl.filteredItems();
+    final pinned = pins.isEmpty || filter == PdfFilter.folders
+        ? const <PdfFileItem>[]
+        : items.where((item) => pins.contains(item.path)).toList();
+    final ordered = pinned.isEmpty
+        ? items
+        : [...pinned, ...items.where((item) => !pins.contains(item.path))];
     final theme = Theme.of(context);
     final settings = ref.watch(settingsControllerProvider);
 
@@ -364,46 +347,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 16, vertical: 12),
-                            child: Row(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Icon(ArcIcons.package,
-                                    color: theme.colorScheme.primary),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'Update Available: ${_availableUpdate!.version}',
-                                        style: theme.textTheme.titleSmall
-                                            ?.copyWith(
-                                                fontWeight: FontWeight.bold,
-                                                color: theme.colorScheme
-                                                    .onPrimaryContainer),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: _ignoreUpdate,
-                                  child: const Text('Ignore'),
-                                ),
-                                FilledButton(
-                                  style: FilledButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                  ),
-                                  onPressed: _isDownloadingUpdate
-                                      ? null
-                                      : _downloadAndInstallUpdate,
-                                  child: _isDownloadingUpdate
-                                      ? SizedBox(
-                                          width: 16,
-                                          height: 16,
-                                          child: CircularProgressIndicator(
-                                              value: reduceMotion ? 0.5 : null,
-                                              strokeWidth: 2))
-                                      : const Text('Update'),
+                                Text(
+                                    'Update available · ${_availableUpdate!.version}',
+                                    style: theme.textTheme.titleSmall),
+                                Wrap(
+                                  spacing: 8,
+                                  children: [
+                                    FilledButton(
+                                      onPressed: _showWhatsNew,
+                                      child: const Text('What’s New'),
+                                    ),
+                                    TextButton(
+                                      onPressed: _ignoreUpdate,
+                                      child: const Text('Ignore'),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -787,14 +748,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       sliver: SliverList.builder(
                         itemBuilder: (context, index) {
-                          final item = items[index];
+                          if (pinned.isNotEmpty && index == 0) {
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Text('Pinned',
+                                  style: theme.textTheme.titleMedium),
+                            );
+                          }
+                          final itemIndex = pinned.isEmpty ? index : index - 1;
+                          final item = ordered[itemIndex];
                           return Padding(
+                            key: ValueKey(item.path),
                             padding: const EdgeInsets.only(bottom: 10),
-                            child: _buildListItem(context, ref, item, index,
+                            child: _buildListItem(context, ref, item, itemIndex,
                                 key: ValueKey('list_${item.path}')),
                           );
                         },
-                        itemCount: items.length,
+                        itemCount: ordered.length + (pinned.isEmpty ? 0 : 1),
                       ),
                     ),
 
@@ -1304,6 +1274,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         index: index,
         scrollController: _scrollController,
         onFavorite: () => ctrl.toggleFavorite(item),
+        onPin: () async {
+          ref.read(hapticServiceProvider).selectionClick();
+          try {
+            await ctrl.togglePin(item);
+          } catch (_) {
+            if (context.mounted) {
+              DynamicIslandNotification.show(context, 'Could not save this pin',
+                  icon: ArcIcons.error);
+            }
+          }
+        },
         // Delegate long press logic for the Multi-Select (Quick Combine) directly into the card
         onLongPress: () {
           ref.read(hapticServiceProvider).selectionClick();

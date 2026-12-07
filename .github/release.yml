@@ -1,0 +1,10 @@
+changelog:
+  categories:
+    - title: Viewer
+      labels: [viewer]
+    - title: Library
+      labels: [library]
+    - title: Tools
+      labels: [tools]
+    - title: Other changes
+      labels: ['*']
