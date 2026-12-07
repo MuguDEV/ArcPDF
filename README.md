@@ -198,6 +198,27 @@ vector drawings. Use **PDF to Images** to render complete pages.
 portrait and landscape A4. Choose **Flatten PDF** to keep existing page
 text and graphics while making supported form fields or annotations static.
 
+### Page editing and review
+
+Open **Tools → Page editing and review** for these offline tools.
+
+| Tool | How to use it |
+| --- | --- |
+| Resize pages | Set A4, Letter, or custom dimensions. Scale to fit or center content at its original size on larger paper. |
+| Add or replace pages | Choose a position and insert a blank page, an image, or a selected page from another PDF. |
+| Split two-page scans | Preview the cut line and choose the reading direction. Pages outside the selection stay in the output. |
+| Interleave PDFs | Pair a fronts PDF with a backs PDF, optionally reversing the back stack. Unmatched pages are included. |
+| Remove blank pages | Scan for likely blanks, then review and select the candidates to remove. |
+| Add a header or footer | Position text along the top or bottom of selected pages. |
+| Overlay a PDF | Place one page from a second PDF above or behind selected pages. An opaque page can hide layers below it. |
+| Manage PDF attachments | Open or extract document attachments, or save a PDF copy with selected attachments removed. |
+| Export comments | Save written annotations as a text report with page numbers and authors where available. |
+| Create a booklet | Impose pages on landscape sheets with blank padding and optional right-to-left order. Print double-sided and flip on the short edge. |
+
+Resize, overlay, and booklet exports compose page graphics and text. On
+composed pages, interactive fields and annotations are omitted. Flatten those
+elements first if their visible appearance needs to be included.
+
 ### Conversion tools
 
 Open **Tools → Conversion** to create searchable scans, convert plain text or

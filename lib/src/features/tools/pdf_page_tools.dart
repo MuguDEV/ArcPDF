@@ -27,7 +27,7 @@ enum StampPosition {
   bottomRight
 }
 
-enum PageStamp { numbers, watermark }
+enum PageStamp { numbers, watermark, headerFooter }
 
 typedef PageEdit = ({int number, int turns, Rect crop});
 
@@ -256,6 +256,9 @@ abstract final class PdfPageTools {
     if (kind == PageStamp.numbers && (start < 0 || start > 999999)) {
       throw const FormatException('Enter a starting number from 0 to 999999.');
     }
+    if (kind == PageStamp.headerFooter && text.isEmpty) {
+      throw const FormatException('Enter header or footer text.');
+    }
     if (kind == PageStamp.watermark &&
         (text.isEmpty && imagePath == null || !(opacity > 0 && opacity <= 1))) {
       throw const FormatException('Enter watermark text or choose an image.');
@@ -276,6 +279,9 @@ abstract final class PdfPageTools {
       final fontBytes = Platform.isAndroid && systemFont.existsSync()
           ? systemFont.readAsBytesSync()
           : null;
+      sf.PdfFont fontAt(double size) => fontBytes == null
+          ? sf.PdfStandardFont(sf.PdfFontFamily.helvetica, size)
+          : sf.PdfTrueTypeFont(fontBytes, size);
       final format = sf.PdfStringFormat(alignment: sf.PdfTextAlignment.center);
       for (var index = 0; index < pages.length; index++) {
         final graphics = document.pages[pages[index] - 1].graphics;
@@ -284,12 +290,19 @@ abstract final class PdfPageTools {
         if (shortSide <= 1) continue;
         final state = graphics.save();
         try {
-          if (kind == PageStamp.numbers) {
-            final label = '${start + index}';
-            final font = sf.PdfStandardFont(
-                sf.PdfFontFamily.helvetica, math.min(11, shortSide * .12));
-            final labelSize = font.measureString(label);
+          if (kind != PageStamp.watermark) {
+            final label = kind == PageStamp.numbers ? '${start + index}' : text;
+            final pointSize = math.min(11.0, shortSide * .12);
+            var font = kind == PageStamp.numbers
+                ? sf.PdfStandardFont(sf.PdfFontFamily.helvetica, pointSize)
+                : fontAt(pointSize);
+            var labelSize = font.measureString(label);
             final margin = math.min(20.0, shortSide * .10);
+            final maxWidth = size.width - margin * 2 - 1;
+            if (labelSize.width > maxWidth) {
+              font = fontAt(pointSize * maxWidth / labelSize.width);
+              labelSize = font.measureString(label);
+            }
             final left = switch (position) {
               StampPosition.topLeft || StampPosition.bottomLeft => margin,
               StampPosition.topRight ||
@@ -315,9 +328,6 @@ abstract final class PdfPageTools {
                   Rect.fromLTWH((size.width - width) / 2,
                       (size.height - height) / 2, width, height));
             } else {
-              sf.PdfFont fontAt(double size) => fontBytes == null
-                  ? sf.PdfStandardFont(sf.PdfFontFamily.helvetica, size)
-                  : sf.PdfTrueTypeFont(fontBytes, size);
               var font = fontAt(math.min(52, shortSide * .11));
               final measured = font.measureString(text);
               final width = size.width * .84;

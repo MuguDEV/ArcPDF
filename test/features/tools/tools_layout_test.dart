@@ -1,6 +1,7 @@
 import 'package:arcpdf/src/shared/theme/arc_icons.dart';
 import 'package:arcpdf/src/features/settings/settings_controller.dart';
 import 'package:arcpdf/src/features/tools/conversion_service.dart';
+import 'package:arcpdf/src/features/tools/pages/advanced_pdf_tool_page.dart';
 import 'package:arcpdf/src/features/tools/pages/pdf_page_utility_page.dart';
 import 'package:arcpdf/src/features/tools/tools_screen.dart';
 import 'package:arcpdf/src/features/tools/widgets/tool_card.dart';
@@ -52,6 +53,7 @@ void main() {
         'Compress PDF',
         'Edit metadata',
         for (final tool in PageUtility.values) tool.title,
+        for (final tool in AdvancedPdfTool.values) tool.title,
         'Images to PDF',
         'PDF to Images',
         for (final tool in PdfConversion.values) tool.title,

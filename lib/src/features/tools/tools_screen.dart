@@ -18,6 +18,7 @@ import 'pages/images_to_pdf_page.dart';
 import 'pages/pdf_to_images_page.dart';
 import 'pages/conversion_page.dart';
 import 'pages/pdf_page_utility_page.dart';
+import 'pages/advanced_pdf_tool_page.dart';
 import 'conversion_service.dart';
 import 'pages/metadata_editor_page.dart';
 import 'widgets/in_app_pdf_selector.dart';
@@ -109,6 +110,29 @@ class ToolsScreen extends ConsumerWidget {
                           ref.read(hapticServiceProvider).lightImpact();
                           Navigator.of(context).push(MaterialPageRoute<void>(
                             builder: (_) => PdfPageUtilityPage(tool: tool),
+                          ));
+                        },
+                      ),
+                  ]),
+                ),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 24, bottom: 12),
+                    child:
+                        _buildSectionHeader('Page editing and review', context),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: ToolCollection(children: [
+                    for (final tool in AdvancedPdfTool.values)
+                      ToolCard(
+                        title: tool.title,
+                        subtitle: tool.subtitle,
+                        icon: tool.icon,
+                        onTap: () {
+                          ref.read(hapticServiceProvider).lightImpact();
+                          Navigator.of(context).push(MaterialPageRoute<void>(
+                            builder: (_) => AdvancedPdfToolPage(tool: tool),
                           ));
                         },
                       ),
