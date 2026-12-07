@@ -12,6 +12,8 @@ import '../pdf/domain/pdf_file_item.dart';
 import '../pdf/viewer/pdf_viewer_screen.dart';
 import '../pdf/viewer/multi_tab_viewer_screen.dart';
 import '../pdf/application/open_tabs_provider.dart';
+import '../tools/conversion_service.dart';
+import '../tools/pages/conversion_page.dart';
 import '../navigation/navigation_controller.dart';
 
 final intentServiceProvider = Provider<IntentService>((ref) {
@@ -122,16 +124,47 @@ class IntentService {
       final path = await _resolveLocalPath(media);
       if (path != null && _pendingPaths.add(path)) paths.add(path);
     }
-    if (paths.isEmpty) return;
+    String? web;
+    if (paths.isEmpty) {
+      for (final media in files) {
+        if (media.type != SharedMediaType.text &&
+            media.type != SharedMediaType.url) {
+          continue;
+        }
+        final candidate = RegExp(r'https?://[^\s<>]+', caseSensitive: false)
+            .firstMatch(media.path)
+            ?.group(0);
+        if (candidate != null &&
+            ConversionService.webUri(candidate) != null &&
+            _pendingPaths.add(candidate)) {
+          web = candidate;
+          break;
+        }
+      }
+      if (web == null) return;
+    }
+    final sharedWeb = web;
     _pendingIntent = _pendingIntent.then((_) async {
       try {
-        if (!_disposed) await _openValidPdfs(paths);
+        if (_disposed) return;
+        if (sharedWeb != null) {
+          final navigator = await _readyNavigator();
+          if (navigator != null) {
+            unawaited(navigator.push<void>(MaterialPageRoute<void>(
+              builder: (_) => ConversionPage(
+                  tool: PdfConversion.web, initialUrl: sharedWeb),
+            )));
+          }
+        } else {
+          await _openValidPdfs(paths);
+        }
       } catch (_) {
         // Plugin/filesystem/navigation failures must not escape an unawaited
         // stream callback or poison the queue for subsequent incoming files.
         debugPrint('Incoming PDF could not be opened.');
       } finally {
         _pendingPaths.removeAll(paths);
+        if (sharedWeb != null) _pendingPaths.remove(sharedWeb);
       }
     });
   }
@@ -171,18 +204,8 @@ class IntentService {
       if (item != null) items.add(item);
     }
     if (items.isEmpty || _disposed) return;
-    await splashCompleter.future;
-    if (_disposed) return;
-
-    // The key belongs to the root Navigator: its context has no Navigator
-    // ancestor. Use the NavigatorState directly, after its first frame.
-    NavigatorState? navigator;
-    for (var attempt = 0; attempt < 30 && !_disposed; attempt++) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      navigator = navigatorKey.currentState;
-      if (navigator != null && navigator.mounted) break;
-    }
-    if (_disposed || navigator == null || !navigator.mounted) return;
+    final navigator = await _readyNavigator();
+    if (navigator == null) return;
     for (final item in items) {
       if (_disposed) return;
       try {
@@ -209,6 +232,22 @@ class IntentService {
     }
     unawaited(
         navigator.push<void>(MaterialPageRoute<void>(builder: (_) => page)));
+  }
+
+  Future<NavigatorState?> _readyNavigator() async {
+    await splashCompleter.future;
+    if (_disposed) return null;
+
+    // The key belongs to the root Navigator: its context has no Navigator
+    // ancestor. Use the NavigatorState directly, after its first frame.
+    NavigatorState? navigator;
+    for (var attempt = 0; attempt < 30 && !_disposed; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      navigator = navigatorKey.currentState;
+      if (navigator != null && navigator.mounted) break;
+    }
+    if (_disposed || navigator == null || !navigator.mounted) return null;
+    return navigator;
   }
 
   void dispose() {

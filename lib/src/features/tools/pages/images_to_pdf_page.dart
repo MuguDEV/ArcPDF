@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:open_file/open_file.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../tools_service.dart';
 import '../utils/run_tool_action.dart';
@@ -20,12 +21,13 @@ class ImagesToPdfPage extends StatefulWidget {
 
 class _ImagesToPdfPageState extends State<ImagesToPdfPage> {
   final List<String> _selectedFiles = [];
+  double _margin = 24;
   ImagePdfPageSize _pageSize = ImagePdfPageSize.a4;
 
   Future<void> _pickFiles() async {
     FilePickerResult? result = await FilePicker.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp'],
+      allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'heic', 'heif'],
       allowMultiple: true,
     );
 
@@ -49,13 +51,53 @@ class _ImagesToPdfPageState extends State<ImagesToPdfPage> {
         onCancel: () => cancel?.call(),
         action: () async {
           final dir = await ToolsDirectoryUtil.getDefaultOutputDirectory();
-          return ToolsService.imagesToPdf(
-              List.of(_selectedFiles),
-              p.join(dir,
-                  'ImagesToPDF_${DateTime.now().microsecondsSinceEpoch}.pdf'),
-              pageSize: _pageSize,
-              onProgress: (value) => progress.value = value,
-              onHandle: (handle) => cancel = handle.cancel);
+          Directory? staging;
+          try {
+            final paths = <String>[];
+            for (final path in _selectedFiles) {
+              if (!const ['.heic', '.heif']
+                  .contains(p.extension(path).toLowerCase())) {
+                paths.add(path);
+                continue;
+              }
+              staging ??= await (await getTemporaryDirectory())
+                  .createTemp('arcpdf_heic_');
+              final codec = await instantiateImageCodec(
+                  await File(path).readAsBytes(),
+                  targetWidth: 2800,
+                  allowUpscaling: false);
+              try {
+                final frame = await codec.getNextFrame();
+                try {
+                  final bytes =
+                      await frame.image.toByteData(format: ImageByteFormat.png);
+                  if (bytes == null) {
+                    throw const FormatException(
+                        'The HEIC image could not be decoded.');
+                  }
+                  final file =
+                      File(p.join(staging.path, '${paths.length}.png'));
+                  await file.writeAsBytes(bytes.buffer
+                      .asUint8List(bytes.offsetInBytes, bytes.lengthInBytes));
+                  paths.add(file.path);
+                } finally {
+                  frame.image.dispose();
+                }
+              } finally {
+                codec.dispose();
+              }
+            }
+            return await ToolsService.imagesToPdf(
+                paths,
+                p.join(dir,
+                    'ImagesToPDF_${DateTime.now().microsecondsSinceEpoch}.pdf'),
+                pageSize: _pageSize,
+                margin: _margin,
+                onProgress: (value) => progress.value = value,
+                onHandle: (handle) => cancel = handle.cancel);
+          } finally {
+            await staging?.delete(recursive: true);
+          }
         });
   }
 
@@ -240,32 +282,47 @@ class _ImagesToPdfPageState extends State<ImagesToPdfPage> {
           ),
           if (_selectedFiles.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: DropdownButtonFormField<ImagePdfPageSize>(
-                initialValue: _pageSize,
-                decoration: const InputDecoration(
-                  labelText: 'PDF page size',
-                  prefixIcon: Icon(ArcIcons.document),
-                ),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: DropdownButtonFormField<double>(
+                initialValue: _margin,
+                decoration: const InputDecoration(labelText: 'Margins'),
                 items: const [
-                  DropdownMenuItem(
-                    value: ImagePdfPageSize.a4,
-                    child: Text('A4 · Recommended'),
-                  ),
-                  DropdownMenuItem(
-                    value: ImagePdfPageSize.letter,
-                    child: Text('US Letter'),
-                  ),
-                  DropdownMenuItem(
-                    value: ImagePdfPageSize.fitImage,
-                    child: Text('Fit image · 144 DPI'),
-                  ),
+                  DropdownMenuItem(value: 0, child: Text('None')),
+                  DropdownMenuItem(value: 24, child: Text('Standard')),
+                  DropdownMenuItem(value: 48, child: Text('Wide')),
                 ],
                 onChanged: (value) {
-                  if (value != null) setState(() => _pageSize = value);
+                  if (value != null) setState(() => _margin = value);
                 },
               ),
             ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: DropdownButtonFormField<ImagePdfPageSize>(
+              initialValue: _pageSize,
+              decoration: const InputDecoration(
+                labelText: 'PDF page size',
+                prefixIcon: Icon(ArcIcons.document),
+              ),
+              items: const [
+                DropdownMenuItem(
+                  value: ImagePdfPageSize.a4,
+                  child: Text('A4 · Recommended'),
+                ),
+                DropdownMenuItem(
+                  value: ImagePdfPageSize.letter,
+                  child: Text('US Letter'),
+                ),
+                DropdownMenuItem(
+                  value: ImagePdfPageSize.fitImage,
+                  child: Text('Fit image · 144 DPI'),
+                ),
+              ],
+              onChanged: (value) {
+                if (value != null) setState(() => _pageSize = value);
+              },
+            ),
+          ),
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.all(16),

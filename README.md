@@ -180,6 +180,19 @@ corrupted PDFs, unsupported input, missing files, invalid page selections,
 existing outputs, and timeouts. The progress dialog shows stages and completion
 instead of presenting every failure as a generic error.
 
+### Conversion tools
+
+Open **Tools → Conversion** to create searchable scans, convert plain text or
+Markdown to PDF, and save a web article as a PDF. Share an HTTP or HTTPS link
+to ArcPDF from Android to prefill Web page to PDF. The tool exports readable
+article text and does not run the page's scripts.
+
+Export selected PDF pages to JPG or PNG, plain text, or Markdown. Select one
+page and enter a table region to preview and edit CSV output. Grayscale and
+searchable scan exports flatten the page graphics and add a selectable text
+layer where text is available. OCR requires the on-device Android OCR module.
+Image imports support HEIC and HEIF on devices that can decode them.
+
 ### Security and data
 
 - Optional app lock with biometrics, PIN, or pattern.

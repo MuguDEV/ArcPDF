@@ -157,6 +157,7 @@ Future<void> _pdfWorkerMain(List<Object?> request) async {
           (request[2] as List).cast<String>(),
           request[3] as String,
           ImagePdfPageSize.values[request[4] as int],
+          request[5] as double,
           report,
         );
     }
@@ -629,19 +630,21 @@ class ToolsService {
           {void Function(JobProgress)? onProgress,
           Future<void> Function()? checkCancelled,
           void Function(JobHandle<String?>)? onHandle,
+          String? pageSelection,
           int dpi = 144,
           PdfImageFormat format = PdfImageFormat.jpeg,
           int quality = 90,
           Future<PdfDocument> Function(String)? openDocument}) =>
       JobQueue().enqueue(
-          _PdfToImagesJob(
-              inputPath, outputParent, dpi, format, quality, openDocument),
+          _PdfToImagesJob(inputPath, outputParent, dpi, format, quality,
+              openDocument, pageSelection),
           onProgress: onProgress,
           checkCancelled: checkCancelled,
           onHandle: onHandle);
 
   static Future<String?> _pdfToImagesImpl(String inputPath, String outputParent,
       {Future<PdfDocument> Function(String)? openDocument,
+      String? pageSelection,
       int dpi = 144,
       PdfImageFormat format = PdfImageFormat.jpeg,
       int quality = 90,
@@ -655,15 +658,17 @@ class ToolsService {
       document = await (openDocument ?? PdfDocument.openFile)(inputPath)
           .timeout(const Duration(seconds: 30));
       if (document.pages.isEmpty) return null;
+      final pages = pageSelection == null || pageSelection.trim().isEmpty
+          ? List.generate(document.pages.length, (index) => index + 1)
+          : parsePageSelection(pageSelection, pageCount: document.pages.length);
       output = await Directory(outputParent).createTemp('Extracted_');
-      for (var index = 0; index < document.pages.length; index++) {
+      for (var index = 0; index < pages.length; index++) {
         if (onProgress != null) {
           onProgress(JobProgress(
-              percentage: index / document.pages.length,
-              stage: "Extracting pages..."));
+              percentage: index / pages.length, stage: "Extracting pages..."));
         }
         if (checkCancelled != null) await checkCancelled();
-        final page = document.pages[index];
+        final page = document.pages[pages[index] - 1];
         final scale = dpi / 72;
         final targetWidth = (page.width * scale).clamp(1, 5000).toDouble();
         final targetHeight = (page.height * scale).clamp(1, 5000).toDouble();
@@ -680,7 +685,8 @@ class ToolsService {
           image.dispose();
         }
         final extension = format == PdfImageFormat.png ? 'png' : 'jpg';
-        final outputPath = p.join(output.path, 'page_${index + 1}.$extension');
+        final outputPath =
+            p.join(output.path, 'page_${pages[index]}.$extension');
         // Pipeline one background JPEG encode with the next native page render.
         // This keeps memory bounded to two pages while avoiding idle CPU time.
         await pendingEncode;
@@ -721,8 +727,10 @@ class ToolsService {
           {void Function(JobProgress)? onProgress,
           Future<void> Function()? checkCancelled,
           ImagePdfPageSize pageSize = ImagePdfPageSize.a4,
+          double margin = 24,
           void Function(JobHandle<String?>)? onHandle}) =>
-      JobQueue().enqueue(_ImagesToPdfJob(imagePaths, outputPath, pageSize),
+      JobQueue().enqueue(
+          _ImagesToPdfJob(imagePaths, outputPath, pageSize, margin),
           onProgress: onProgress,
           checkCancelled: checkCancelled,
           onHandle: onHandle);
@@ -1013,7 +1021,9 @@ class _ImagesToPdfJob extends Job<String?> {
   final String outputPath;
   final ImagePdfPageSize pageSize;
 
-  _ImagesToPdfJob(this.imagePaths, this.outputPath, this.pageSize);
+  final double margin;
+
+  _ImagesToPdfJob(this.imagePaths, this.outputPath, this.pageSize, this.margin);
 
   @override
   Future<String?> run(void Function(JobProgress progress)? onProgress,
@@ -1033,7 +1043,7 @@ class _ImagesToPdfJob extends Job<String?> {
       }
       final result = await _runPdfWorker(
         operation: _PdfWorkerOperation.imagesToPdf,
-        arguments: [imagePaths, outputPath, pageSize.index],
+        arguments: [imagePaths, outputPath, pageSize.index, margin],
         onProgress: onProgress,
         checkCancelled: checkCancelled,
       );
@@ -1052,8 +1062,8 @@ class _ImagesToPdfJob extends Job<String?> {
   }
 }
 
-Future<String?> _imagesToPdfInIsolate(
-    List<String> imagePaths, String outputPath, ImagePdfPageSize pageSize,
+Future<String?> _imagesToPdfInIsolate(List<String> imagePaths,
+    String outputPath, ImagePdfPageSize pageSize, double margin,
     [void Function(double progress, String stage)? report]) async {
   final document = syncfusion.PdfDocument();
   try {
@@ -1093,7 +1103,6 @@ Future<String?> _imagesToPdfInIsolate(
           // Treat source pixels as 144 DPI instead of one pixel per point.
           size = Size(oriented.width * 0.5, oriented.height * 0.5);
       }
-      const margin = 24.0;
       final availableWidth = (size.width - margin * 2).clamp(1, size.width);
       final availableHeight = (size.height - margin * 2).clamp(1, size.height);
       final fitScale = [
@@ -1154,12 +1163,13 @@ class _PdfToImagesJob extends Job<String?> {
   final String inputPath;
   final String outputParent;
   final int dpi;
+  final String? pageSelection;
   final PdfImageFormat format;
   final int quality;
   final Future<PdfDocument> Function(String)? openDocument;
 
   _PdfToImagesJob(this.inputPath, this.outputParent, this.dpi, this.format,
-      this.quality, this.openDocument);
+      this.quality, this.openDocument, this.pageSelection);
 
   @override
   Future<String?> run(void Function(JobProgress progress)? onProgress,
@@ -1167,6 +1177,7 @@ class _PdfToImagesJob extends Job<String?> {
     return ToolsService._pdfToImagesImpl(inputPath, outputParent,
         openDocument: openDocument,
         dpi: dpi,
+        pageSelection: pageSelection,
         format: format,
         quality: quality,
         onProgress: onProgress,
