@@ -24,6 +24,23 @@ void main() {
     expect(ascii.decode(bytes.take(5).toList()), '%PDF-');
   });
 
+  test('a long paragraph continues across PDF pages', () async {
+    Pdfrx.cacheDirectoryPath ??= Directory.systemTemp.path;
+    final bytes = await ConversionService.notesPdf(
+      ConversionService.readNotes(
+        '${List.filled(1200, 'Long paragraph.').join(' ')} End marker.',
+        useMarkdown: true,
+      ),
+      numbers: false,
+    );
+    final result = await PdfDocument.openData(bytes);
+    addTearDown(result.dispose);
+    expect(result.pages.length, greaterThan(1));
+    final text = await result.pages.last.loadStructuredText();
+    expect(
+        text.fullText.replaceAll(RegExp(r'\s+'), ' '), endsWith('End marker.'));
+  });
+
   test('grayscale PDF keeps searchable text and page dimensions', () async {
     Pdfrx.cacheDirectoryPath ??= Directory.systemTemp.path;
     final input = await ConversionService.notesPdf(

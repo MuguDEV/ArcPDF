@@ -68,13 +68,15 @@ abstract final class ConversionService {
         bytes.add(chunk);
       }
       final document = html.parse(bytes.takeBytes());
-      for (final element in document.querySelectorAll(
-          'script, style, nav, footer, header, aside, form, iframe, noscript, [hidden]')) {
-        element.remove();
-      }
       final article = document.querySelector('article') ??
           document.querySelector('main') ??
           document.body;
+      if (article != null) {
+        for (final element in article.querySelectorAll(
+            'script, style, nav, footer, aside, form, iframe, noscript, [hidden]')) {
+          element.remove();
+        }
+      }
       final title = document.querySelector('title')?.text.trim() ?? '';
       final blocks = _htmlBlocks(article);
       if (blocks.isEmpty) {
@@ -164,20 +166,20 @@ abstract final class ConversionService {
       maxPages: 250,
       build: (_) => [
         for (final block in blocks)
-          for (final text in block.text.split('\n'))
-            pw.Padding(
-              padding: pw.EdgeInsets.only(bottom: block.code ? 1 : 7),
-              child: pw.Text(
-                numbers && block.code ? '${++line}  $text' : text,
-                style: pw.TextStyle(
-                  font: font ?? (block.code ? pw.Font.courier() : null),
-                  fontSize: block.heading == 0
-                      ? 10
-                      : math.max(12, 23 - block.heading * 2).toDouble(),
-                  fontWeight: block.heading == 0 ? null : pw.FontWeight.bold,
-                ),
+          for (final text in block.text.split('\n')) ...[
+            pw.Text(
+              numbers && block.code ? '${++line}  $text' : text,
+              overflow: pw.TextOverflow.span,
+              style: pw.TextStyle(
+                font: font ?? (block.code ? pw.Font.courier() : null),
+                fontSize: block.heading == 0
+                    ? 10
+                    : math.max(12, 23 - block.heading * 2).toDouble(),
+                fontWeight: block.heading == 0 ? null : pw.FontWeight.bold,
               ),
             ),
+            pw.SizedBox(height: block.code ? 1 : 7),
+          ],
       ],
     ));
     return document.save();
