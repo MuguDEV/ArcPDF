@@ -118,7 +118,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     setState(() => _reviewingUpdate = true);
     try {
       final abis = await UpdaterService.deviceAbis();
-      if (!mounted || _availableUpdate != release) return;
+      if (!mounted ||
+          _availableUpdate != release ||
+          ModalRoute.of(context)?.isCurrent == false ||
+          !TickerMode.valuesOf(context).enabled) {
+        return;
+      }
       final apk = Platform.isAndroid
           ? UpdaterService.selectApk(release, supportedAbis: abis)
           : null;

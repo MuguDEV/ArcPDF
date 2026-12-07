@@ -7,8 +7,9 @@ import '../../shared/theme/arc_icons.dart';
 import 'updater_service.dart';
 
 Future<void> showInstalledReleaseNotes(BuildContext context) async {
+  final owner = ModalRoute.of(context);
   final notes = await rootBundle.loadString('assets/release/whats_new.md');
-  if (!context.mounted) return;
+  if (!context.mounted || owner?.isCurrent == false) return;
   await showDialog<void>(
     context: context,
     builder: (context) => _NotesDialog(
