@@ -83,6 +83,8 @@ abstract final class ArcIcons {
   static const IconData resume = LucideIcons.bookOpenCheck;
   static const IconData rotate = LucideIcons.rotateCw;
   static const IconData save = LucideIcons.save;
+  static const IconData listNumbers = LucideIcons.listOrdered;
+  static const IconData stamp = LucideIcons.stamp;
   static const IconData keepAwake = LucideIcons.smartphone;
   static const IconData orientation = LucideIcons.rotateCw;
   static const IconData search = LucideIcons.search;

@@ -17,6 +17,7 @@ import 'pages/rearrange_pages_page.dart';
 import 'pages/images_to_pdf_page.dart';
 import 'pages/pdf_to_images_page.dart';
 import 'pages/conversion_page.dart';
+import 'pages/pdf_page_utility_page.dart';
 import 'conversion_service.dart';
 import 'pages/metadata_editor_page.dart';
 import 'widgets/in_app_pdf_selector.dart';
@@ -73,7 +74,7 @@ class ToolsScreen extends ConsumerWidget {
                     ),
                     ToolCard(
                       title: 'Organize pages',
-                      subtitle: 'Reorder or remove pages',
+                      subtitle: 'Reorder, extract, rotate, or crop pages',
                       icon: ArcIcons.grid,
                       onTap: () {
                         ref.read(hapticServiceProvider).lightImpact();
@@ -98,6 +99,18 @@ class ToolsScreen extends ConsumerWidget {
                             builder: (_) => const MetadataEditorPage()));
                       },
                     ),
+                    for (final tool in PageUtility.values)
+                      ToolCard(
+                        title: tool.title,
+                        subtitle: tool.subtitle,
+                        icon: tool.icon,
+                        onTap: () {
+                          ref.read(hapticServiceProvider).lightImpact();
+                          Navigator.of(context).push(MaterialPageRoute<void>(
+                            builder: (_) => PdfPageUtilityPage(tool: tool),
+                          ));
+                        },
+                      ),
                   ]),
                 ),
                 SliverToBoxAdapter(

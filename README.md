@@ -169,9 +169,12 @@ All tools work locally and publish output only after the operation succeeds.
 | --- | --- |
 | Merge PDFs | Reorder inputs and combine them through the native PDF backend. |
 | Split PDF | Create separate outputs for comma groups, individual pages, or ranges. |
-| Organize pages | Reorder, rotate, duplicate, or remove selected pages. |
+| Organize pages | Reorder, rotate, crop, remove, or extract selected pages into a new PDF. |
 | Compress PDF | Choose a quality profile, preview estimated/actual sizes, and process pages with bounded workers. |
 | Edit metadata | Update title, author, subject, and keywords using staged replacement. |
+| Add page numbers | Choose pages, the starting number, and a header or footer position. |
+| Add watermark | Stamp selected pages with centered text or a PNG or JPEG logo at adjustable opacity. |
+| Extract embedded images | Save embedded photos and bitmap graphics at their stored pixel dimensions. |
 | Images to PDF | Choose page size, orientation, margins, fit, and image quality; normalize image orientation. |
 | PDF to images | Export JPEG or PNG with configurable DPI and JPEG quality. |
 
@@ -179,6 +182,15 @@ The operation layer distinguishes permission denial, full storage, encrypted or
 corrupted PDFs, unsupported input, missing files, invalid page selections,
 existing outputs, and timeouts. The progress dialog shows stages and completion
 instead of presenting every failure as a generic error.
+
+In **Organize pages**, select the checkboxes to extract pages in the current
+order. Use a page’s action menu to rotate it or preview changes to its crop
+margins. Cropping changes the visible page area. Hidden content can still
+exist in the PDF.
+
+**Extract embedded images** keeps standalone JPEG streams and saves other
+supported image encodings as PNG. It skips unsupported image objects and
+vector drawings. Use **PDF to Images** to render complete pages.
 
 ### Conversion tools
 

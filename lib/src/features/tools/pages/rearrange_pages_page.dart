@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:pdfrx/pdfrx.dart';
 
 import '../tools_service.dart';
+import '../pdf_page_tools.dart';
 import '../utils/run_tool_action.dart';
 import '../widgets/in_app_pdf_selector.dart';
 import '../utils/tools_directory_util.dart';
@@ -27,6 +28,10 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
   String? _selectedFile;
   PdfDocument? _document;
   List<int> _pageOrder = []; // 0-based indices of original pages
+  final _selected = <int>{};
+  final _rotations = <int, int>{};
+  final _crops = <int, Rect>{};
+  bool _saving = false;
   int _loadGeneration = 0;
 
   @override
@@ -58,6 +63,9 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
       _selectedFile = path;
       _document = null;
       _pageOrder = [];
+      _selected.clear();
+      _rotations.clear();
+      _crops.clear();
     });
     await previous?.dispose();
     try {
@@ -78,25 +86,80 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
     }
   }
 
-  Future<void> _processPdf() async {
-    if (_selectedFile == null || _pageOrder.isEmpty) return;
+  Future<void> _processPdf({bool extract = false}) async {
+    final input = _selectedFile;
+    final pages = _pageOrder
+        .where((page) => !extract || _selected.contains(page))
+        .toList();
+    if (input == null || pages.isEmpty || _saving) return;
+    final edits = [
+      for (final page in pages)
+        (
+          number: page + 1,
+          turns: _rotations[page] ?? 0,
+          crop: _crops[page] ?? fullPageCrop,
+        ),
+    ];
+    final hasEdits =
+        edits.any((edit) => edit.turns != 0 || edit.crop != fullPageCrop);
     final progress =
         ValueNotifier(const JobProgress(percentage: 0, stage: 'Preparing…'));
     VoidCallback? cancel;
-    await runToolAction(context,
-        title: 'Saving PDF',
-        progress: progress,
-        onCancel: () => cancel?.call(),
-        action: () async {
-          final dir = await ToolsDirectoryUtil.getDefaultOutputDirectory();
-          return ToolsService.rearrangePdf(
-              _selectedFile!,
-              p.join(dir,
-                  'Rearranged_${DateTime.now().microsecondsSinceEpoch}.pdf'),
-              _pageOrder.map((page) => page + 1).toList(),
-              onProgress: (value) => progress.value = value,
-              onHandle: (handle) => cancel = handle.cancel);
-        });
+    setState(() => _saving = true);
+    try {
+      await runToolAction(context,
+          title: 'Saving PDF',
+          progress: hasEdits ? null : progress,
+          onCancel: hasEdits ? null : () => cancel?.call(), action: () async {
+        final dir = await ToolsDirectoryUtil.getDefaultOutputDirectory();
+        final label = extract ? 'Extracted' : 'Organized';
+        final output = p.join(
+            dir, '${label}_${DateTime.now().microsecondsSinceEpoch}.pdf');
+        if (hasEdits) return PdfPageTools.organize(input, output, edits);
+        return ToolsService.rearrangePdf(
+            input, output, pages.map((page) => page + 1).toList(),
+            onProgress: (value) => progress.value = value,
+            onHandle: (handle) => cancel = handle.cancel);
+      });
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  void _rotate(int page) {
+    setState(() {
+      _rotations[page] = ((_rotations[page] ?? 0) + 1) % 4;
+      final crop = _crops[page];
+      if (crop != null) _crops[page] = rotatePageCrop(crop);
+    });
+  }
+
+  Future<void> _crop(int page) async {
+    final document = _document;
+    if (document == null) return;
+    final rotated = (_rotations[page] ?? 0).isOdd;
+    final source = document.pages[page];
+    final crop = await showDialog<Rect>(
+      context: context,
+      builder: (_) => _CropPageDialog(
+        aspect: rotated
+            ? source.height / source.width
+            : source.width / source.height,
+        crop: _crops[page] ?? fullPageCrop,
+        preview: RotatedBox(
+          quarterTurns: _rotations[page] ?? 0,
+          child: PdfPageView(document: document, pageNumber: page + 1),
+        ),
+      ),
+    );
+    if (!mounted || crop == null) return;
+    setState(() {
+      if (crop == fullPageCrop) {
+        _crops.remove(page);
+      } else {
+        _crops[page] = crop;
+      }
+    });
   }
 
   @override
@@ -179,40 +242,38 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
                               padding: const EdgeInsets.all(12),
                               child: Row(
                                 children: [
-                                  Container(
-                                    width: 32,
-                                    height: 32,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: theme
-                                          .colorScheme.surfaceContainerHighest,
-                                    ),
-                                    child: Text(
-                                      '${index + 1}',
-                                      style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          color: theme
-                                              .colorScheme.onSurfaceVariant),
-                                    ),
+                                  Checkbox(
+                                    semanticLabel:
+                                        'Select page ${originalIndex + 1} to extract',
+                                    value: _selected.contains(originalIndex),
+                                    onChanged: (selected) => setState(() {
+                                      if (selected == true) {
+                                        _selected.add(originalIndex);
+                                      } else {
+                                        _selected.remove(originalIndex);
+                                      }
+                                    }),
                                   ),
-                                  const SizedBox(width: 16),
                                   ClipRRect(
                                     borderRadius: BorderRadius.circular(12),
                                     child: SizedBox(
                                       width: 60,
                                       height: 80,
-                                      child: PdfPageView(
-                                        document: _document,
-                                        pageNumber: originalIndex + 1,
-                                        alignment: Alignment.center,
+                                      child: RotatedBox(
+                                        quarterTurns:
+                                            _rotations[originalIndex] ?? 0,
+                                        child: PdfPageView(
+                                          document: _document,
+                                          pageNumber: originalIndex + 1,
+                                          alignment: Alignment.center,
+                                        ),
                                       ),
                                     ),
                                   ),
                                   const SizedBox(width: 16),
                                   Expanded(
                                     child: Text(
-                                      'Original Page ${originalIndex + 1}',
+                                      'Original Page ${originalIndex + 1}${_crops.containsKey(originalIndex) ? '\nCropped' : ''}',
                                       style:
                                           theme.textTheme.titleMedium?.copyWith(
                                         fontWeight: FontWeight.w600,
@@ -222,13 +283,34 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
                                   Column(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
-                                      IconButton(
-                                        icon: Icon(ArcIcons.remove,
-                                            color: theme.colorScheme.error,
-                                            size: 22),
-                                        onPressed: () => setState(
-                                            () => _pageOrder.removeAt(index)),
-                                        visualDensity: VisualDensity.compact,
+                                      PopupMenuButton<String>(
+                                        icon: const Icon(ArcIcons.menu),
+                                        tooltip:
+                                            'Actions for page ${originalIndex + 1}',
+                                        onSelected: (action) {
+                                          switch (action) {
+                                            case 'rotate':
+                                              _rotate(originalIndex);
+                                            case 'crop':
+                                              _crop(originalIndex);
+                                            case 'remove':
+                                              setState(() {
+                                                _pageOrder.removeAt(index);
+                                                _selected.remove(originalIndex);
+                                              });
+                                          }
+                                        },
+                                        itemBuilder: (_) => const [
+                                          PopupMenuItem(
+                                              value: 'rotate',
+                                              child: Text('Rotate clockwise')),
+                                          PopupMenuItem(
+                                              value: 'crop',
+                                              child: Text('Crop margins')),
+                                          PopupMenuItem(
+                                              value: 'remove',
+                                              child: Text('Remove page')),
+                                        ],
                                       ),
                                       const SizedBox(height: 4),
                                       ReorderableDragStartListener(
@@ -253,21 +335,35 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.all(16),
-              child: Row(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: _pickFile,
-                      child: Text(
-                          _selectedFile == null ? 'Select PDF' : 'Change PDF'),
+                  if (_selected.isNotEmpty)
+                    FilledButton.icon(
+                      onPressed:
+                          _saving ? null : () => _processPdf(extract: true),
+                      icon: const Icon(ArcIcons.split),
+                      label:
+                          Text('Extract selected pages (${_selected.length})'),
                     ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: _pageOrder.isNotEmpty ? _processPdf : null,
-                      child: const Text('Save PDF'),
-                    ),
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 12,
+                    children: [
+                      OutlinedButton(
+                        onPressed: _saving ? null : _pickFile,
+                        child: Text(_selectedFile == null
+                            ? 'Select PDF'
+                            : 'Change PDF'),
+                      ),
+                      FilledButton(
+                        onPressed: !_saving && _pageOrder.isNotEmpty
+                            ? _processPdf
+                            : null,
+                        child: const Text('Save PDF'),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -277,4 +373,135 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
       ),
     );
   }
+}
+
+class _CropPageDialog extends StatefulWidget {
+  const _CropPageDialog(
+      {required this.preview, required this.crop, required this.aspect});
+
+  final Widget preview;
+  final Rect crop;
+  final double aspect;
+
+  @override
+  State<_CropPageDialog> createState() => _CropPageDialogState();
+}
+
+class _CropPageDialogState extends State<_CropPageDialog> {
+  late Rect _crop = widget.crop;
+
+  Widget _slider(String label, double value, ValueChanged<double> onChanged) =>
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('$label · ${(value * 100).round()}%'),
+          Slider(
+            value: value.clamp(0.0, .9),
+            max: .9,
+            divisions: 90,
+            label: '${(value * 100).round()}%',
+            semanticFormatterCallback: (value) =>
+                '$label, ${(value * 100).round()} percent',
+            onChanged: onChanged,
+          ),
+        ],
+      );
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        scrollable: true,
+        title: const Text('Crop margins'),
+        content: SizedBox(
+          width: 340,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                height: 200,
+                child: Center(
+                  child: AspectRatio(
+                    aspectRatio: widget.aspect,
+                    child: LayoutBuilder(builder: (context, size) {
+                      final width = size.maxWidth;
+                      final height = size.maxHeight;
+                      final shade = Theme.of(context)
+                          .colorScheme
+                          .scrim
+                          .withValues(alpha: .55);
+                      return Stack(fit: StackFit.expand, children: [
+                        widget.preview,
+                        Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            height: _crop.top * height,
+                            child: ColoredBox(color: shade)),
+                        Positioned(
+                            bottom: 0,
+                            left: 0,
+                            right: 0,
+                            height: (1 - _crop.bottom) * height,
+                            child: ColoredBox(color: shade)),
+                        Positioned(
+                            left: 0,
+                            top: _crop.top * height,
+                            height: _crop.height * height,
+                            width: _crop.left * width,
+                            child: ColoredBox(color: shade)),
+                        Positioned(
+                            right: 0,
+                            top: _crop.top * height,
+                            height: _crop.height * height,
+                            width: (1 - _crop.right) * width,
+                            child: ColoredBox(color: shade)),
+                      ]);
+                    }),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              _slider(
+                  'Left',
+                  _crop.left,
+                  (value) => setState(() => _crop = Rect.fromLTRB(
+                      value.clamp(0.0, _crop.right - .06),
+                      _crop.top,
+                      _crop.right,
+                      _crop.bottom))),
+              _slider(
+                  'Top',
+                  _crop.top,
+                  (value) => setState(() => _crop = Rect.fromLTRB(
+                      _crop.left,
+                      value.clamp(0.0, _crop.bottom - .06),
+                      _crop.right,
+                      _crop.bottom))),
+              _slider(
+                  'Right',
+                  1 - _crop.right,
+                  (value) => setState(() => _crop = Rect.fromLTRB(
+                      _crop.left,
+                      _crop.top,
+                      (1 - value).clamp(_crop.left + .06, 1.0),
+                      _crop.bottom))),
+              _slider(
+                  'Bottom',
+                  1 - _crop.bottom,
+                  (value) => setState(() => _crop = Rect.fromLTRB(
+                      _crop.left,
+                      _crop.top,
+                      _crop.right,
+                      (1 - value).clamp(_crop.top + .06, 1.0)))),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => setState(() => _crop = fullPageCrop),
+              child: const Text('Reset')),
+          TextButton(
+              onPressed: () => Navigator.pop(context, _crop),
+              child: const Text('Apply crop')),
+        ],
+      );
 }
