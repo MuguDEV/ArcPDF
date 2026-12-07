@@ -64,7 +64,8 @@ class ToolsScreen extends ConsumerWidget {
                     ),
                     ToolCard(
                       title: 'Split PDF',
-                      subtitle: 'Save selected pages',
+                      subtitle:
+                          'Split by range, interval, or odd and even pages',
                       icon: ArcIcons.split,
                       onTap: () {
                         ref.read(hapticServiceProvider).lightImpact();

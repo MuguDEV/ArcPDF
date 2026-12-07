@@ -8,6 +8,7 @@ import 'dart:io';
 
 import '../tools_service.dart';
 import '../utils/run_tool_action.dart';
+import '../utils/page_selection.dart';
 import '../widgets/in_app_pdf_selector.dart';
 import '../utils/tools_directory_util.dart';
 import '../job_queue.dart';
@@ -26,10 +27,14 @@ class SplitPdfPage extends StatefulWidget {
 class _SplitPdfPageState extends State<SplitPdfPage> {
   String? _selectedFile;
   final TextEditingController _pagesController = TextEditingController();
+  final TextEditingController _intervalController =
+      TextEditingController(text: '5');
+  PdfSplitMode _mode = PdfSplitMode.ranges;
 
   @override
   void dispose() {
     _pagesController.dispose();
+    _intervalController.dispose();
     super.dispose();
   }
 
@@ -55,7 +60,10 @@ class _SplitPdfPageState extends State<SplitPdfPage> {
   Future<void> _splitPdf() async {
     final input = _selectedFile;
     if (input == null) return;
-    final selection = _pagesController.text;
+    final mode = _mode;
+    final selection = mode == PdfSplitMode.interval
+        ? _intervalController.text
+        : _pagesController.text;
     final progress =
         ValueNotifier(const JobProgress(percentage: 0, stage: 'Preparing…'));
     VoidCallback? cancel;
@@ -72,6 +80,7 @@ class _SplitPdfPageState extends State<SplitPdfPage> {
           final dir = await ToolsDirectoryUtil.getDefaultOutputDirectory();
           final output = await ToolsService.splitPdfSelection(
               input, dir, selection,
+              mode: mode,
               onProgress: (value) => progress.value = value,
               onHandle: (handle) => cancel = handle.cancel);
           if (output != null) {
@@ -176,32 +185,52 @@ class _SplitPdfPageState extends State<SplitPdfPage> {
                           ),
                         ).animate().fadeIn().slideY(begin: 0.1),
                         const SizedBox(height: 32),
-                        Text(
-                          'Pages to Extract',
-                          style: theme.textTheme.titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w600),
+                        DropdownButtonFormField<PdfSplitMode>(
+                          initialValue: _mode,
+                          isExpanded: true,
+                          decoration:
+                              const InputDecoration(labelText: 'Split by'),
+                          items: const [
+                            DropdownMenuItem(
+                                value: PdfSplitMode.ranges,
+                                child: Text('Page ranges')),
+                            DropdownMenuItem(
+                                value: PdfSplitMode.interval,
+                                child: Text('Fixed intervals')),
+                            DropdownMenuItem(
+                                value: PdfSplitMode.oddAndEven,
+                                child: Text('Odd and even pages')),
+                          ],
+                          onChanged: (value) => setState(() => _mode = value!),
                         ),
-                        const SizedBox(height: 8),
-                        TextField(
-                          controller: _pagesController,
-                          decoration: InputDecoration(
-                            hintText: 'e.g. 1, 3-5, 7',
-                            filled: true,
-                            fillColor: theme.colorScheme.surfaceContainerHighest
-                                .withValues(alpha: 0.5),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(16),
-                              borderSide: BorderSide.none,
+                        const SizedBox(height: 12),
+                        if (_mode == PdfSplitMode.ranges)
+                          TextField(
+                            key: const ValueKey('split-ranges'),
+                            controller: _pagesController,
+                            decoration: const InputDecoration(
+                              labelText: 'Pages',
+                              hintText: '1, 3-5, 7',
+                              helperText:
+                                  'Each comma-separated range creates its own PDF.',
+                              helperMaxLines: 4,
                             ),
-                            prefixIcon: const Icon(ArcIcons.merge),
                           ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Each comma-separated page or range becomes its own PDF. Example: 1, 3-5, 8 creates three files.',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant),
-                        ),
+                        if (_mode == PdfSplitMode.interval)
+                          TextField(
+                            key: const ValueKey('split-interval'),
+                            controller: _intervalController,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Pages per file',
+                              helperText:
+                                  'Any remaining pages go into the last PDF.',
+                              helperMaxLines: 4,
+                            ),
+                          ),
+                        if (_mode == PdfSplitMode.oddAndEven)
+                          const Text(
+                              'Saves odd-numbered and even-numbered pages in separate PDFs.'),
                       ],
                     ),
                   ),

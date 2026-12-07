@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui';
 
@@ -150,6 +151,7 @@ Future<void> _pdfWorkerMain(List<Object?> request) async {
           request[2] as String,
           request[3] as String,
           request[4] as String,
+          PdfSplitMode.values[request[5] as int],
           report,
         );
       case _PdfWorkerOperation.imagesToPdf:
@@ -472,7 +474,8 @@ class ToolsService {
   /// open in the worker, avoiding a separate full parse just to count pages.
   static Future<String?> splitPdfSelection(
           String inputPath, String outputDirPath, String selection,
-          {void Function(JobProgress)? onProgress,
+          {PdfSplitMode mode = PdfSplitMode.ranges,
+          void Function(JobProgress)? onProgress,
           Future<void> Function()? checkCancelled,
           void Function(JobHandle<String?>)? onHandle}) =>
       JobQueue().enqueue(
@@ -481,6 +484,7 @@ class ToolsService {
             p.join(outputDirPath,
                 'Split_${DateTime.now().microsecondsSinceEpoch}'),
             selection,
+            mode,
           ),
           onProgress: onProgress,
           checkCancelled: checkCancelled,
@@ -669,7 +673,8 @@ class ToolsService {
         }
         if (checkCancelled != null) await checkCancelled();
         final page = document.pages[pages[index] - 1];
-        final scale = dpi / 72;
+        final scale =
+            math.min(dpi / 72, 5000 / math.max(page.width, page.height));
         final targetWidth = (page.width * scale).clamp(1, 5000).toDouble();
         final targetHeight = (page.height * scale).clamp(1, 5000).toDouble();
         final image = await page
@@ -865,8 +870,10 @@ class _SplitPdfSelectionJob extends Job<String?> {
   final String inputPath;
   final String outputPath;
   final String selection;
+  final PdfSplitMode mode;
 
-  _SplitPdfSelectionJob(this.inputPath, this.outputPath, this.selection);
+  _SplitPdfSelectionJob(
+      this.inputPath, this.outputPath, this.selection, this.mode);
 
   @override
   Future<String?> run(void Function(JobProgress progress)? onProgress,
@@ -877,6 +884,12 @@ class _SplitPdfSelectionJob extends Job<String?> {
       final nativeRuntime =
           Platform.isAndroid ? NativeJobRuntime.tryOpen() : null;
       if (nativeRuntime != null) {
+        final groups = mode == PdfSplitMode.ranges
+            ? const <PdfSplitGroup>[]
+            : planPdfSplit(selection,
+                pageCount: await ToolsService.readPageCount(inputPath),
+                mode: mode);
+        await checkCancelled?.call();
         final result = await _runNativePdfJob(
           runtime: nativeRuntime,
           request: {
@@ -884,6 +897,17 @@ class _SplitPdfSelectionJob extends Job<String?> {
             'inputPath': inputPath,
             'outputPath': outputPath,
             'selection': selection,
+            if (groups.isNotEmpty)
+              'groups': [
+                for (final group in groups)
+                  {
+                    'start': group.selection.start,
+                    'end': group.selection.end,
+                    'pages': group.selection.pages,
+                    if (mode == PdfSplitMode.oddAndEven)
+                      'parity': group.selection.start.isOdd ? 'odd' : 'even',
+                  },
+              ],
           },
           title: 'Splitting PDF',
           outputPath: outputPath,
@@ -894,7 +918,7 @@ class _SplitPdfSelectionJob extends Job<String?> {
       }
       final result = await _runPdfWorker(
         operation: _PdfWorkerOperation.splitSelection,
-        arguments: [inputPath, outputPath, selection],
+        arguments: [inputPath, outputPath, selection, mode.index],
         onProgress: onProgress,
         checkCancelled: checkCancelled,
       );
@@ -972,33 +996,31 @@ Future<String?> _splitPdfSelectionInIsolate(
     String inputPath,
     String outputPath,
     String selection,
+    PdfSplitMode mode,
     void Function(double progress, String stage)? report) async {
   final source =
       syncfusion.PdfDocument(inputBytes: File(inputPath).readAsBytesSync());
   final outputDirectory = Directory(outputPath);
   try {
     final groups =
-        parsePageSelectionGroups(selection, pageCount: source.pages.count);
-    final totalPages =
-        groups.fold<int>(0, (total, group) => total + group.pages.length);
+        planPdfSplit(selection, pageCount: source.pages.count, mode: mode);
+    final totalPages = groups.fold<int>(
+        0, (total, group) => total + group.selection.pages.length);
     await outputDirectory.create(recursive: true);
     var processed = 0;
     for (var groupIndex = 0; groupIndex < groups.length; groupIndex++) {
       final group = groups[groupIndex];
       final document = syncfusion.PdfDocument();
       try {
-        for (final page in group.pages) {
+        for (final page in group.selection.pages) {
           ToolsService.copyPage(document, source.pages[page - 1]);
           processed++;
           report?.call(processed / totalPages * 0.9,
               'Creating file ${groupIndex + 1} of ${groups.length}');
         }
-        final label = group.start == group.end
-            ? 'page_${group.start}.pdf'
-            : 'pages_${group.start}-${group.end}.pdf';
         await ToolsService.save(
           document.saveSync(),
-          p.join(outputDirectory.path, label),
+          p.join(outputDirectory.path, group.filename),
         );
       } finally {
         document.dispose();

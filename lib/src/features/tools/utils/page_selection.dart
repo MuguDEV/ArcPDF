@@ -23,6 +23,64 @@ List<int> parsePageSelection(String input, {required int pageCount}) {
 
 typedef PageSelectionGroup = ({int start, int end, List<int> pages});
 
+enum PdfSplitMode { ranges, interval, oddAndEven }
+
+typedef PdfSplitGroup = ({String filename, PageSelectionGroup selection});
+
+List<PdfSplitGroup> planPdfSplit(String input,
+    {required int pageCount, required PdfSplitMode mode}) {
+  if (pageCount < 1) throw const FormatException('The PDF has no pages.');
+  if (mode == PdfSplitMode.oddAndEven) {
+    return [
+      for (final (first, name) in [(1, 'odd'), (2, 'even')])
+        if (first <= pageCount)
+          (
+            filename: '${name}_pages.pdf',
+            selection: (
+              start: first,
+              end: pageCount - (pageCount - first) % 2,
+              pages: [
+                for (var page = first; page <= pageCount; page += 2) page
+              ],
+            ),
+          ),
+    ];
+  }
+  final groups = mode == PdfSplitMode.ranges
+      ? parsePageSelectionGroups(input, pageCount: pageCount)
+      : _intervalGroups(input, pageCount);
+  return [
+    for (final group in groups)
+      (
+        filename: group.start == group.end
+            ? 'page_${group.start}.pdf'
+            : 'pages_${group.start}-${group.end}.pdf',
+        selection: group,
+      ),
+  ];
+}
+
+List<PageSelectionGroup> _intervalGroups(String input, int pageCount) {
+  final interval = int.tryParse(input.trim());
+  if (interval == null || interval < 1) {
+    throw const FormatException('Enter at least one page per file.');
+  }
+  final size = interval.clamp(1, pageCount);
+  return [
+    for (var start = 1; start <= pageCount; start += size)
+      (
+        start: start,
+        end: (start + size - 1).clamp(start, pageCount),
+        pages: [
+          for (var page = start;
+              page < start + size && page <= pageCount;
+              page++)
+            page,
+        ],
+      ),
+  ];
+}
+
 /// Parses each comma-separated token as an independent output file.
 List<PageSelectionGroup> parsePageSelectionGroups(String input,
     {required int pageCount}) {

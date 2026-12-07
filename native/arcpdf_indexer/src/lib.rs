@@ -58,6 +58,14 @@ struct NativePdfPageGroup {
     start: i32,
     end: i32,
     pages: Vec<i32>,
+    parity: Option<PageParity>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PageParity {
+    Odd,
+    Even,
 }
 
 #[derive(Deserialize)]
@@ -1213,10 +1221,11 @@ fn native_split(
                 unsafe { (api.close_document)(output) };
                 return Err(pdfium_failure(api, "splitting pages"));
             }
-            let name = if group.start == group.end {
-                format!("page_{}.pdf", group.start)
-            } else {
-                format!("pages_{}-{}.pdf", group.start, group.end)
+            let name = match group.parity {
+                Some(PageParity::Odd) => "odd_pages.pdf".into(),
+                Some(PageParity::Even) => "even_pages.pdf".into(),
+                None if group.start == group.end => format!("page_{}.pdf", group.start),
+                None => format!("pages_{}-{}.pdf", group.start, group.end),
             };
             let path = output_dir.join(name);
             let path_string = path.to_string_lossy().into_owned();
@@ -1266,7 +1275,12 @@ fn parse_native_page_groups(
         }
         let pages: Vec<i32> = (start..=end).filter(|page| claimed.insert(*page)).collect();
         if !pages.is_empty() {
-            groups.push(NativePdfPageGroup { start, end, pages });
+            groups.push(NativePdfPageGroup {
+                start,
+                end,
+                pages,
+                parity: None,
+            });
         }
     }
     if groups.is_empty() {

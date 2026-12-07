@@ -3,11 +3,21 @@ import 'dart:ui';
 
 import 'package:arcpdf/src/features/tools/pdf_page_tools.dart';
 import 'package:arcpdf/src/features/tools/tools_service.dart';
+import 'package:arcpdf/src/features/tools/utils/page_selection.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
+
+class _SheetPaths extends PathProviderPlatform {
+  _SheetPaths(this.directory);
+  final String directory;
+
+  @override
+  Future<String?> getTemporaryPath() async => directory;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -108,5 +118,93 @@ void main() {
     final photo = img.decodeJpg(await File(files.single).readAsBytes())!;
     expect((photo.width, photo.height), (16, 12));
     expect(photo.getPixel(0, 0).r, greaterThan(200));
+  });
+
+  test('fixed intervals include leftovers and parity saves separate files',
+      () async {
+    final intervals =
+        planPdfSplit('2', pageCount: 5, mode: PdfSplitMode.interval);
+    expect(intervals.map((group) => group.selection.pages), [
+      [1, 2],
+      [3, 4],
+      [5]
+    ]);
+    expect(() => planPdfSplit('0', pageCount: 5, mode: PdfSplitMode.interval),
+        throwsFormatException);
+    final parity =
+        planPdfSplit('', pageCount: 5, mode: PdfSplitMode.oddAndEven);
+    expect(parity.map((group) => group.selection.pages), [
+      [1, 3, 5],
+      [2, 4]
+    ]);
+    expect(
+        planPdfSplit('', pageCount: 1, mode: PdfSplitMode.oddAndEven)
+            .single
+            .filename,
+        'odd_pages.pdf');
+    final output = await ToolsService.splitPdfSelection(
+        input, directory.path, '',
+        mode: PdfSplitMode.oddAndEven);
+    for (final (name, expected) in [
+      ('odd_pages.pdf', 'First page'),
+      ('even_pages.pdf', 'Second page')
+    ]) {
+      final pdf = await PdfDocument.openFile(p.join(output!, name));
+      addTearDown(pdf.dispose);
+      expect((await pdf.pages.single.loadStructuredText()).fullText,
+          contains(expected));
+    }
+  });
+
+  test(
+      'flatten preserves the field value and makes a visible annotation static',
+      () async {
+    final source = p.join(directory.path, 'form.pdf');
+    final document = sf.PdfDocument();
+    final page = ToolsService.addPage(document, const Size(200, 300));
+    document.form.fields.add(sf.PdfTextBoxField(
+      page,
+      'name',
+      const Rect.fromLTWH(20, 40, 160, 30),
+      text: 'Alice Example',
+    ));
+    page.annotations.add(sf.PdfRectangleAnnotation(
+        const Rect.fromLTWH(40, 100, 100, 40), 'Example',
+        innerColor: sf.PdfColor(220, 30, 30)));
+    await File(source).writeAsBytes(document.saveSync());
+    document.dispose();
+    final path = p.join(directory.path, 'flattened.pdf');
+    await PdfPageTools.flatten(source, path);
+    final output = sf.PdfDocument(inputBytes: await File(path).readAsBytes());
+    addTearDown(output.dispose);
+    expect(output.form.fields.count, 0);
+    expect(output.pages[0].annotations.count, 0);
+    final rendered = await PdfDocument.openFile(path);
+    addTearDown(rendered.dispose);
+    final flattened = rendered.pages.single;
+    expect((await flattened.loadStructuredText()).fullText,
+        contains('Alice Example'));
+    final bitmap = (await flattened.render())!;
+    addTearDown(bitmap.dispose);
+    final pixel = (120 * bitmap.width + 80) * 4;
+    expect(bitmap.pixels[pixel + 2], greaterThan(180));
+    expect(bitmap.pixels[pixel + 1], lessThan(80));
+  });
+
+  test('contact sheet preserves selection order and uses landscape A4',
+      () async {
+    final savedProvider = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _SheetPaths(directory.path);
+    addTearDown(() => PathProviderPlatform.instance = savedProvider);
+    final path = p.join(directory.path, 'contact.pdf');
+    await PdfPageTools.contactSheet(input, path, '2,1',
+        pagesPerSheet: 2, landscape: true);
+    final output = await PdfDocument.openFile(path);
+    addTearDown(output.dispose);
+    final sheet = output.pages.single;
+    expect(sheet.width, closeTo(sf.PdfPageSize.a4.height, .01));
+    expect(sheet.height, closeTo(sf.PdfPageSize.a4.width, .01));
+    final text = (await sheet.loadStructuredText()).fullText;
+    expect(text, matches(RegExp(r'Page 2[\s\S]*Page 1')));
   });
 }

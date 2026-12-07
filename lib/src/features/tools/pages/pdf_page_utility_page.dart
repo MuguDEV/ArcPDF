@@ -16,7 +16,11 @@ enum PageUtility {
   watermark('Add watermark', 'Stamp text or a logo on selected pages',
       ArcIcons.stamp),
   images('Extract embedded images', 'Save the images inside a PDF',
-      ArcIcons.images);
+      ArcIcons.images),
+  flatten(
+      'Flatten PDF', 'Make form fields and annotations static', ArcIcons.merge),
+  contactSheet('Create contact sheet', 'Print several pages on one sheet',
+      ArcIcons.grid);
 
   const PageUtility(this.title, this.subtitle, this.icon);
   final String title;
@@ -42,6 +46,11 @@ class _PdfPageUtilityPageState extends State<PdfPageUtilityPage> {
   String? _logo;
   double _opacity = .3;
   bool _running = false;
+  bool _flattenForms = true;
+  bool _flattenAnnotations = true;
+  int _pagesPerSheet = 4;
+  bool _landscape = false;
+  bool _labels = true;
 
   @override
   void dispose() {
@@ -84,6 +93,11 @@ class _PdfPageUtilityPageState extends State<PdfPageUtilityPage> {
     final logo = _logo;
     final position = _position;
     final opacity = _opacity;
+    final forms = _flattenForms;
+    final annotations = _flattenAnnotations;
+    final pagesPerSheet = _pagesPerSheet;
+    final landscape = _landscape;
+    final labels = _labels;
     final progress =
         ValueNotifier(const JobProgress(percentage: 0, stage: 'Opening PDF…'));
     List<String> outputs = [];
@@ -93,7 +107,9 @@ class _PdfPageUtilityPageState extends State<PdfPageUtilityPage> {
         context,
         title: tool.title,
         inputPaths: [input],
-        progress: tool == PageUtility.images ? progress : null,
+        progress: tool == PageUtility.images || tool == PageUtility.contactSheet
+            ? progress
+            : null,
         outputFiles: tool == PageUtility.images ? () => outputs : null,
         successMessage: tool == PageUtility.images
             ? (_) =>
@@ -106,10 +122,26 @@ class _PdfPageUtilityPageState extends State<PdfPageUtilityPage> {
                 onProgress: (value) => progress.value = value);
             return outputs.first;
           }
-          final label =
-              tool == PageUtility.numbers ? 'Numbered' : 'Watermarked';
+          final label = switch (tool) {
+            PageUtility.numbers => 'Numbered',
+            PageUtility.watermark => 'Watermarked',
+            PageUtility.flatten => 'Flattened',
+            PageUtility.contactSheet => 'ContactSheet',
+            PageUtility.images => 'Images',
+          };
           final path = p.join(
               folder, '${label}_${DateTime.now().microsecondsSinceEpoch}.pdf');
+          if (tool == PageUtility.flatten) {
+            return PdfPageTools.flatten(input, path,
+                forms: forms, annotations: annotations);
+          }
+          if (tool == PageUtility.contactSheet) {
+            return PdfPageTools.contactSheet(input, path, selection,
+                pagesPerSheet: pagesPerSheet,
+                landscape: landscape,
+                labels: labels,
+                onProgress: (value) => progress.value = value);
+          }
           return PdfPageTools.stamp(
             input,
             path,
@@ -147,16 +179,17 @@ class _PdfPageUtilityPageState extends State<PdfPageUtilityPage> {
                   Text(_source == null ? 'Select PDF' : p.basename(_source!)),
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: _selection,
-              enabled: !_running,
-              decoration: const InputDecoration(
-                labelText: 'Pages',
-                hintText: 'All pages',
-                helperText: 'Use commas and ranges, such as 1, 3-5.',
-                helperMaxLines: 3,
+            if (tool != PageUtility.flatten)
+              TextField(
+                controller: _selection,
+                enabled: !_running,
+                decoration: const InputDecoration(
+                  labelText: 'Pages',
+                  hintText: 'All pages',
+                  helperText: 'Use commas and ranges, such as 1, 3-5.',
+                  helperMaxLines: 3,
+                ),
               ),
-            ),
             const SizedBox(height: 12),
             if (tool == PageUtility.numbers) ...[
               TextField(
@@ -228,9 +261,60 @@ class _PdfPageUtilityPageState extends State<PdfPageUtilityPage> {
             if (tool == PageUtility.images)
               const Text(
                   'Saves each embedded photo at its original pixel size.'),
+            if (tool == PageUtility.flatten) ...[
+              SwitchListTile(
+                title: const Text('Form fields'),
+                value: _flattenForms,
+                onChanged: _running
+                    ? null
+                    : (value) => setState(() => _flattenForms = value),
+              ),
+              SwitchListTile(
+                title: const Text('Annotations'),
+                value: _flattenAnnotations,
+                onChanged: _running
+                    ? null
+                    : (value) => setState(() => _flattenAnnotations = value),
+              ),
+            ],
+            if (tool == PageUtility.contactSheet) ...[
+              DropdownButtonFormField<int>(
+                isExpanded: true,
+                initialValue: _pagesPerSheet,
+                decoration:
+                    const InputDecoration(labelText: 'Pages per A4 sheet'),
+                items: [
+                  for (final count in [2, 4, 6, 9])
+                    DropdownMenuItem(value: count, child: Text('$count')),
+                ],
+                onChanged: _running
+                    ? null
+                    : (value) => setState(() => _pagesPerSheet = value!),
+              ),
+              SwitchListTile(
+                title: const Text('Landscape'),
+                value: _landscape,
+                onChanged: _running
+                    ? null
+                    : (value) => setState(() => _landscape = value),
+              ),
+              SwitchListTile(
+                title: const Text('Show page labels'),
+                value: _labels,
+                onChanged: _running
+                    ? null
+                    : (value) => setState(() => _labels = value),
+              ),
+            ],
             const SizedBox(height: 16),
             FilledButton(
-              onPressed: _source != null && !_running ? _run : null,
+              onPressed: _source != null &&
+                      !_running &&
+                      (tool != PageUtility.flatten ||
+                          _flattenForms ||
+                          _flattenAnnotations)
+                  ? _run
+                  : null,
               child: Text(
                   tool == PageUtility.images ? 'Extract images' : 'Save copy'),
             ),

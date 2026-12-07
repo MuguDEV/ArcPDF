@@ -1,4 +1,4 @@
-import 'dart:ffi';
+import 'dart:ffi' hide Size;
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -8,6 +8,7 @@ import 'dart:ui';
 import 'package:ffi/ffi.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:pdfium_dart/pdfium_dart.dart' as native;
 import 'package:pdfrx/pdfrx.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
@@ -37,6 +38,127 @@ Rect rotatePageCrop(Rect crop) =>
     Rect.fromLTRB(1 - crop.bottom, crop.left, 1 - crop.top, crop.right);
 
 abstract final class PdfPageTools {
+  static Future<String> flatten(String source, String output,
+          {bool forms = true, bool annotations = true}) =>
+      Isolate.run(() async {
+        if (!forms && !annotations) {
+          throw const FormatException('Choose what to flatten.');
+        }
+        final document =
+            sf.PdfDocument(inputBytes: File(source).readAsBytesSync());
+        try {
+          if (forms) document.form.flattenAllFields();
+          if (annotations) {
+            for (var index = 0; index < document.pages.count; index++) {
+              document.pages[index].annotations.flattenAllAnnotations();
+            }
+          }
+          return await ToolsService.save(document.saveSync(), output);
+        } finally {
+          document.dispose();
+        }
+      });
+
+  static Future<String> contactSheet(
+    String source,
+    String output,
+    String selection, {
+    int pagesPerSheet = 4,
+    bool landscape = false,
+    bool labels = true,
+    void Function(JobProgress)? onProgress,
+  }) async {
+    if (![2, 4, 6, 9].contains(pagesPerSheet)) {
+      throw const FormatException('Choose 2, 4, 6, or 9 pages per sheet.');
+    }
+    final pages = _pages(selection, await ToolsService.readPageCount(source));
+    final scratch =
+        await (await getTemporaryDirectory()).createTemp('arcpdf_sheet_');
+    try {
+      final images = await ToolsService.pdfToImages(
+        source,
+        scratch.path,
+        pageSelection: selection,
+        dpi: 120,
+        quality: 84,
+        onProgress: (progress) => onProgress?.call(JobProgress(
+            percentage: progress.percentage * .9, stage: 'Rendering pages…')),
+      );
+      if (images == null) {
+        throw StateError('The selected pages could not be rendered.');
+      }
+      onProgress?.call(
+          const JobProgress(percentage: .94, stage: 'Arranging sheets…'));
+      final result = await _writeContactSheet(
+          images, output, pages, pagesPerSheet, landscape, labels);
+      onProgress?.call(
+          const JobProgress(percentage: 1, stage: 'Contact sheet saved'));
+      return result;
+    } finally {
+      await scratch.delete(recursive: true);
+    }
+  }
+
+  static Future<String> _writeContactSheet(String images, String output,
+          List<int> pages, int perSheet, bool landscape, bool labels) =>
+      Isolate.run(() => _composeContactSheet(
+          images, output, pages, perSheet, landscape, labels));
+
+  static Future<String> _composeContactSheet(String images, String output,
+      List<int> pages, int perSheet, bool landscape, bool labels) async {
+    final document = sf.PdfDocument();
+    try {
+      const portrait = sf.PdfPageSize.a4;
+      final size = landscape ? Size(portrait.height, portrait.width) : portrait;
+      final columns = perSheet == 9
+          ? 3
+          : perSheet == 2 && !landscape
+              ? 1
+              : 2;
+      final rows = perSheet ~/ columns;
+      const margin = 24.0;
+      const gap = 12.0;
+      final width = (size.width - margin * 2 - gap * (columns - 1)) / columns;
+      final height = (size.height - margin * 2 - gap * (rows - 1)) / rows;
+      final pictureHeight = height - (labels ? 16 : 0);
+      final font = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 10);
+      final caption = sf.PdfStringFormat(alignment: sf.PdfTextAlignment.center);
+      for (var start = 0; start < pages.length; start += perSheet) {
+        final graphics = ToolsService.addPage(document, size).graphics;
+        for (var index = start;
+            index < math.min(start + perSheet, pages.length);
+            index++) {
+          final number = pages[index];
+          final bitmap = sf.PdfBitmap(
+              File(p.join(images, 'page_$number.jpg')).readAsBytesSync());
+          final slot = index - start;
+          final left = margin + (slot % columns) * (width + gap);
+          final top = margin + (slot ~/ columns) * (height + gap);
+          final scale =
+              math.min(width / bitmap.width, pictureHeight / bitmap.height);
+          final pictureWidth = bitmap.width * scale;
+          final drawnHeight = bitmap.height * scale;
+          graphics.drawImage(
+              bitmap,
+              Rect.fromLTWH(
+                  left + (width - pictureWidth) / 2,
+                  top + (pictureHeight - drawnHeight) / 2,
+                  pictureWidth,
+                  drawnHeight));
+          if (labels) {
+            graphics.drawString('Page $number', font,
+                format: caption,
+                bounds:
+                    Rect.fromLTWH(left, top + pictureHeight + 2, width, 14));
+          }
+        }
+      }
+      return await ToolsService.save(document.saveSync(), output);
+    } finally {
+      document.dispose();
+    }
+  }
+
   static Future<String> organize(
       String sourcePath, String outputPath, List<PageEdit> edits) async {
     final source = await PdfDocument.openFile(sourcePath);

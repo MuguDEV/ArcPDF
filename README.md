@@ -168,13 +168,15 @@ All tools work locally and publish output only after the operation succeeds.
 | Tool | Current behavior |
 | --- | --- |
 | Merge PDFs | Reorder inputs and combine them through the native PDF backend. |
-| Split PDF | Create separate outputs for comma groups, individual pages, or ranges. |
+| Split PDF | Create files by page range, fixed intervals, or odd and even page numbers. |
 | Organize pages | Reorder, rotate, crop, remove, or extract selected pages into a new PDF. |
 | Compress PDF | Choose a quality profile, preview estimated/actual sizes, and process pages with bounded workers. |
 | Edit metadata | Update title, author, subject, and keywords using staged replacement. |
 | Add page numbers | Choose pages, the starting number, and a header or footer position. |
 | Add watermark | Stamp selected pages with centered text or a PNG or JPEG logo at adjustable opacity. |
 | Extract embedded images | Save embedded photos and bitmap graphics at their stored pixel dimensions. |
+| Flatten PDF | Turn supported form fields and annotations into static content in a separate copy. |
+| Create contact sheet | Fit 2, 4, 6, or 9 selected pages on each A4 sheet with optional labels. |
 | Images to PDF | Choose page size, orientation, margins, fit, and image quality; normalize image orientation. |
 | PDF to images | Export JPEG or PNG with configurable DPI and JPEG quality. |
 
@@ -191,6 +193,10 @@ exist in the PDF.
 **Extract embedded images** keeps standalone JPEG streams and saves other
 supported image encodings as PNG. It skips unsupported image objects and
 vector drawings. Use **PDF to Images** to render complete pages.
+
+**Create contact sheet** uses rendered page thumbnails and supports both
+portrait and landscape A4. Choose **Flatten PDF** to keep existing page
+text and graphics while making supported form fields or annotations static.
 
 ### Conversion tools
 
