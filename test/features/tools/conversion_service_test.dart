@@ -1,10 +1,13 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:arcpdf/src/features/tools/conversion_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pdfrx/pdfrx.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('Markdown notes preserve headings, list items and code', () {
     final blocks = ConversionService.readNotes(
       '# Title\n\n- Item\n\n```\ncode\n```',
@@ -19,6 +22,32 @@ void main() {
     final blocks = ConversionService.readNotes('One line', useMarkdown: false);
     final bytes = await ConversionService.notesPdf(blocks, numbers: true);
     expect(ascii.decode(bytes.take(5).toList()), '%PDF-');
+  });
+
+  test('grayscale PDF keeps searchable text and page dimensions', () async {
+    Pdfrx.cacheDirectoryPath ??= Directory.systemTemp.path;
+    final input = await ConversionService.notesPdf(
+      ConversionService.readNotes('Searchable notes', useMarkdown: false),
+      numbers: false,
+    );
+    final source = await PdfDocument.openData(input);
+    addTearDown(source.dispose);
+    final sourceLines = await ConversionService.pageLines(source.pages.single);
+    expect(sourceLines.single.text, 'Searchable notes');
+    final bytes = await ConversionService.renderCopy(
+      source,
+      [1],
+      grayscale: true,
+      recognized: {},
+    );
+    final result = await PdfDocument.openData(bytes);
+    addTearDown(result.dispose);
+    expect(result.pages.single.width, closeTo(source.pages.single.width, .01));
+    expect(
+        result.pages.single.height, closeTo(source.pages.single.height, .01));
+    final text = await result.pages.single.loadStructuredText();
+    expect(text.fullText.replaceAll(RegExp(r'\s+'), ' ').trim(),
+        'Searchable notes');
   });
 
   test(

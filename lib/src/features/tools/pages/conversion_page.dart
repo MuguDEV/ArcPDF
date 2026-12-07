@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -260,6 +261,51 @@ class _ConversionPageState extends State<ConversionPage> {
     }
   }
 
+  Future<void> _selectTable() async {
+    final path = _path;
+    if (path == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    PdfDocument? document;
+    try {
+      document = await PdfDocument.openFile(path);
+      final selected =
+          parsePageSelection(_range.text, pageCount: document.pages.length);
+      if (selected.length != 1) {
+        throw const FormatException('Choose one page for the table.');
+      }
+      if (!mounted) return;
+      final opened = document;
+      final route = MaterialPageRoute<Rect>(
+        builder: (_) => _TableSelection(
+            document: opened, page: opened.pages[selected.single - 1]),
+      );
+      final area = await Navigator.of(context).push(route);
+      await route.completed;
+      if (mounted && area != null) {
+        setState(() => _tableArea.text = [
+              area.left,
+              area.top,
+              area.right,
+              area.bottom,
+            ]
+                .map((coordinate) => (coordinate * 100).toStringAsFixed(2))
+                .join(', '));
+      }
+    } on FormatException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'The table preview could not be opened.');
+      }
+    } finally {
+      await document?.dispose();
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Rect _crop(PdfPage page) {
     final parts = _tableArea.text
         .split(',')
@@ -326,6 +372,11 @@ class _ConversionPageState extends State<ConversionPage> {
                   decoration: InputDecoration(
                       labelText: 'Pages ($_pageCount total)',
                       hintText: '1-3, 5'),
+                ),
+              if (_tool == PdfConversion.table && _path != null)
+                OutlinedButton(
+                  onPressed: _busy ? null : _selectTable,
+                  child: const Text('Select table on page'),
                 ),
               if (_tool == PdfConversion.table)
                 TextField(
@@ -478,4 +529,93 @@ class _ConversionPreviewState extends State<_ConversionPreview> {
       ),
     );
   }
+}
+
+class _TableSelection extends StatefulWidget {
+  const _TableSelection({required this.document, required this.page});
+  final PdfDocument document;
+  final PdfPage page;
+
+  @override
+  State<_TableSelection> createState() => _TableSelectionState();
+}
+
+class _TableSelectionState extends State<_TableSelection> {
+  Offset? _start;
+  Rect? _area;
+
+  Offset _normalized(Offset position, Size size) => Offset(
+        (position.dx / size.width).clamp(0, 1).toDouble(),
+        (position.dy / size.height).clamp(0, 1).toDouble(),
+      );
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+          title: const Text('Select table'),
+          actions: [
+            TextButton(
+              onPressed: _area == null || _area!.isEmpty
+                  ? null
+                  : () => Navigator.pop(context, _area),
+              child: const Text('Use area'),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: Column(
+            children: [
+              const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Text('Drag around the table you want to export.')),
+              Expanded(child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final scale = math.min(
+                      constraints.maxWidth / widget.page.width,
+                      constraints.maxHeight / widget.page.height);
+                  final size = Size(
+                      widget.page.width * scale, widget.page.height * scale);
+                  final area = _area;
+                  final color = Theme.of(context).colorScheme.primary;
+                  return Center(
+                      child: SizedBox.fromSize(
+                    size: size,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onPanStart: (details) => setState(() {
+                        _start = _normalized(details.localPosition, size);
+                        _area = null;
+                      }),
+                      onPanUpdate: (details) => setState(() => _area =
+                          Rect.fromPoints(_start!,
+                              _normalized(details.localPosition, size))),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          PdfPageView(
+                              document: widget.document,
+                              pageNumber: widget.page.pageNumber),
+                          if (area != null)
+                            Positioned.fromRect(
+                              rect: Rect.fromLTRB(
+                                  area.left * size.width,
+                                  area.top * size.height,
+                                  area.right * size.width,
+                                  area.bottom * size.height),
+                              child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                border: Border.all(color: color, width: 2),
+                                color: color.withValues(alpha: .15),
+                              )),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ));
+                },
+              )),
+            ],
+          ),
+        ),
+      );
 }

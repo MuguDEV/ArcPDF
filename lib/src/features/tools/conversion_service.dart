@@ -232,11 +232,27 @@ abstract final class ConversionService {
     final text = await page.loadStructuredText(ensureLoaded: true);
     Rect rect(PdfRect bounds) => Rect.fromLTRB(bounds.left,
         page.height - bounds.top, bounds.right, page.height - bounds.bottom);
+    if (!splitColumns) {
+      final lines = <ConversionLine>[];
+      var start = 0;
+      for (final line in text.fullText.split('\n')) {
+        Rect? bounds;
+        for (var offset = 0; offset < line.length; offset++) {
+          if (line[offset].trim().isEmpty) continue;
+          final character = rect(text.charRects[start + offset]);
+          if (character.isEmpty) continue;
+          bounds = bounds?.expandToInclude(character) ?? character;
+        }
+        if (bounds != null) lines.add((text: line.trim(), bounds: bounds));
+        start += line.length + 1;
+      }
+      return lines;
+    }
     final lines = <ConversionLine>[];
     for (final fragment in text.fragments) {
       final value = fragment.text;
       if (value.trim().isEmpty) continue;
-      if (!splitColumns || fragment.charRects.length != value.length) {
+      if (fragment.charRects.length != value.length) {
         lines.add((text: value.trim(), bounds: rect(fragment.bounds)));
         continue;
       }
@@ -363,9 +379,10 @@ abstract final class ConversionService {
     final font = await _font();
     for (final number in pages) {
       final page = source.pages[number - 1];
+      final scale = math.min(2.0, 3400 / math.max(page.width, page.height));
       final image = await page.render(
-        fullWidth: (page.width * 2).clamp(1, 3400).toDouble(),
-        fullHeight: (page.height * 2).clamp(1, 3400).toDouble(),
+        fullWidth: math.max(1.0, page.width * scale),
+        fullHeight: math.max(1.0, page.height * scale),
       );
       if (image == null) {
         throw const FormatException('A page could not be rendered.');
