@@ -201,6 +201,58 @@ void main() {
       expect(await file.parent.list().length, 1);
     });
 
+    test('prefers the first supported ABI and streams split ZIP headers',
+        () async {
+      final requests = <Uri>[];
+      final selected = release([
+        asset('ArcPDF-universal.apk'),
+        asset('ArcPDF-armeabi-v7a.apk'),
+        asset('ArcPDF-arm64-v8a.apk'),
+      ]);
+      final client = MockClient.streaming((request, _) async {
+        requests.add(request.url);
+        return http.StreamedResponse(
+            Stream.fromIterable([
+              apkBytes.sublist(0, 2),
+              apkBytes.sublist(2, 4),
+              apkBytes.sublist(4),
+            ]),
+            200);
+      });
+      addTearDown(client.close);
+      final file = await UpdaterService.downloadUpdate(selected,
+          client: client,
+          directory: directory,
+          supportedAbis: const ['arm64-v8a', 'armeabi-v7a']);
+      expect(requests.single.path, '/ArcPDF-arm64-v8a.apk');
+      expect(await file.readAsBytes(), apkBytes);
+    });
+
+    test('does not choose a split that cannot run on the device', () {
+      final selected = release([asset('ArcPDF-arm64-v8a.apk')]);
+      expect(
+          UpdaterService.selectApk(selected, supportedAbis: const ['x86_64']),
+          isNull);
+    });
+
+    test('removes a partial APK when the response body stalls', () async {
+      final partial = StreamController<List<int>>();
+      final client = MockClient.streaming((_, __) async {
+        partial.add(apkBytes.sublist(0, 4));
+        return http.StreamedResponse(partial.stream, 200);
+      });
+      addTearDown(client.close);
+      await expectLater(
+        UpdaterService.downloadUpdate(release([asset('app.apk')]),
+            client: client,
+            directory: directory,
+            timeout: const Duration(milliseconds: 50)),
+        throwsA(isA<TimeoutException>()),
+      );
+      await partial.close();
+      expect(await directory.list().toList(), isEmpty);
+    });
+
     test('uses distinct staging paths for repeated downloads', () async {
       final client =
           MockClient((_) async => http.Response.bytes(apkBytes, 200));

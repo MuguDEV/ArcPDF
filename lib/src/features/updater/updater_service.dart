@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:device_info_plus/device_info_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
@@ -133,6 +135,49 @@ class UpdaterService {
     }
   }
 
+  static Future<List<String>> deviceAbis() async {
+    if (!Platform.isAndroid) return const [];
+    try {
+      return (await DeviceInfoPlugin().androidInfo.timeout(requestTimeout))
+          .supportedAbis;
+    } catch (_) {
+      // A universal APK remains usable when Android does not report its ABI.
+      return const [];
+    }
+  }
+
+  static GitHubReleaseAsset? selectApk(
+    GitHubRelease release, {
+    List<String> supportedAbis = const [],
+  }) {
+    final apks = release.assets.where((asset) {
+      return asset.name.toLowerCase().endsWith('.apk');
+    }).toList();
+    String? abiOf(GitHubReleaseAsset asset) {
+      final name = asset.name.toLowerCase();
+      if (name.contains('arm64')) return 'arm64-v8a';
+      if (name.contains('armeabi-v7a') || name.contains('armv7')) {
+        return 'armeabi-v7a';
+      }
+      if (name.contains('x86_64') || name.contains('x86-64')) return 'x86_64';
+      if (name.contains('x86')) return 'x86';
+      return null;
+    }
+
+    for (final abi in supportedAbis) {
+      for (final asset in apks) {
+        if (abiOf(asset) == abi.toLowerCase()) return asset;
+      }
+    }
+    for (final asset in apks) {
+      if (asset.name.toLowerCase().contains('universal')) return asset;
+    }
+    for (final asset in apks) {
+      if (abiOf(asset) == null) return asset;
+    }
+    return null;
+  }
+
   /// Downloads the APK belonging to the advertised release, not a newly
   /// fetched "latest" release that might have changed since the check.
   static Future<File> downloadUpdate(
@@ -140,42 +185,63 @@ class UpdaterService {
     http.Client? client,
     Directory? directory,
     Duration timeout = downloadTimeout,
+    List<String> supportedAbis = const [],
   }) async {
     http.Client? connection = client;
     Directory? staging;
+    final abort = Completer<void>();
     try {
       connection ??= http.Client();
-      final apks = release.assets
-          .where((asset) => asset.name.toLowerCase().endsWith('.apk'))
-          .toList();
-      if (apks.isEmpty) throw const FormatException('No APK in this release');
-      final asset = apks.firstWhere((asset) {
-        final name = asset.name.toLowerCase();
-        return name.contains('universal') ||
-            (!name.contains('arm') && !name.contains('x86'));
-      }, orElse: () => apks.first);
-      final response =
-          await connection.get(_httpsUri(asset.url)).timeout(timeout);
+      final asset = selectApk(release, supportedAbis: supportedAbis);
+      if (asset == null) {
+        throw const FormatException('No compatible APK in this release');
+      }
+      final request = http.AbortableRequest(
+        'GET',
+        _httpsUri(asset.url),
+        abortTrigger: abort.future,
+      );
+      final response = await connection.send(request).timeout(timeout);
       if (response.statusCode != HttpStatus.ok) {
+        await response.stream.listen(null).cancel();
         throw HttpException('APK download failed (${response.statusCode})');
-      }
-      final bytes = response.bodyBytes;
-      if (bytes.length < 4 ||
-          bytes[0] != 0x50 ||
-          bytes[1] != 0x4b ||
-          bytes[2] != 0x03 ||
-          bytes[3] != 0x04) {
-        throw const FormatException('Downloaded file is not an APK archive');
-      }
-      if (asset.size != null && bytes.length != asset.size) {
-        throw const FormatException('APK download is incomplete');
       }
       final root = directory ?? await getTemporaryDirectory();
       staging = await root.createTemp('arcpdf_update_');
       final partial = File(p.join(staging.path, 'ArcPDF_Update.apk.part'));
-      await partial.writeAsBytes(bytes, flush: true);
+      final output = await partial.open(mode: FileMode.write);
+      final expectedSize = asset.size ?? response.contentLength;
+      final header = <int>[];
+      var received = 0;
+      try {
+        await for (final chunk in response.stream.timeout(timeout)) {
+          received += chunk.length;
+          if (expectedSize != null && received > expectedSize) {
+            throw const FormatException('APK download size does not match');
+          }
+          for (var i = 0; i < chunk.length && header.length < 4; i++) {
+            header.add(chunk[i]);
+          }
+          if (header.length == 4 &&
+              !listEquals(header, const [0x50, 0x4b, 3, 4])) {
+            throw const FormatException(
+                'Downloaded file is not an APK archive');
+          }
+          await output.writeFrom(chunk);
+        }
+        if (header.length < 4) {
+          throw const FormatException('Downloaded file is not an APK archive');
+        }
+        if (expectedSize != null && received != expectedSize) {
+          throw const FormatException('APK download is incomplete');
+        }
+        await output.flush();
+      } finally {
+        await output.close();
+      }
       return await partial.rename(p.join(staging.path, 'ArcPDF_Update.apk'));
     } catch (_) {
+      abort.complete();
       if (staging != null) {
         try {
           await staging.delete(recursive: true);

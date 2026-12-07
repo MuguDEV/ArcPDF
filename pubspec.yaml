@@ -73,6 +73,7 @@ flutter:
   assets:
     - assets/lottie/
     - assets/brand/
+    - assets/release/whats_new.md
 
 flutter_launcher_icons:
   android: "ic_launcher"

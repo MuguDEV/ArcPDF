@@ -98,6 +98,12 @@ class _OfficeTextScreenState extends State<OfficeTextScreen> {
         children: [
           Text('Search results',
               style: Theme.of(context).textTheme.titleMedium),
+          if (matches.length > 500)
+            const Padding(
+              padding: EdgeInsets.all(8),
+              child: Text(
+                  'Showing the first 500 matches. Refine your search to see fewer results.'),
+            ),
           if (matches.isEmpty)
             const Padding(
                 padding: EdgeInsets.all(16), child: Text('No matches')),
@@ -107,7 +113,7 @@ class _OfficeTextScreenState extends State<OfficeTextScreen> {
                     type: MaterialType.transparency,
                     child: ListView.builder(
                       shrinkWrap: true,
-                      itemCount: matches.length,
+                      itemCount: math.min(matches.length, 500),
                       itemBuilder: (context, index) {
                         final line = matches[index];
                         return ListTile(
@@ -305,7 +311,7 @@ Future<(List<String>, int)> _readText(String path) async {
 List<int> _findLines((List<String>, String) search) {
   final (lines, query) = search;
   final results = <int>[];
-  for (var index = 0; index < lines.length && results.length < 500; index++) {
+  for (var index = 0; index < lines.length && results.length <= 500; index++) {
     if (lines[index].toLowerCase().contains(query)) results.add(index);
   }
   return results;

@@ -5,17 +5,16 @@ import 'package:flutter/material.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../../shared/widgets/arc_progress_indicator.dart';
 
 import '../updater/updater_service.dart';
+import '../updater/update_dialog.dart';
 import 'log_viewer_screen.dart';
 import 'settings_controller.dart';
 import 'haptic_service.dart';
 import 'about_screen.dart';
 import '../security/security_settings_section.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
 import '../../shared/widgets/glass_app_bar.dart';
 import '../../shared/theme/arc_colors.dart';
 import '../../shared/theme/arc_theme.dart';
@@ -91,7 +90,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (!mounted || !wasCurrent || owner?.isCurrent == false) return;
       switch (result.status) {
         case UpdateCheckStatus.updateAvailable:
-          _showUpdateDialog(result.release!);
+          unawaited(showUpdateDetails(context, result.release!));
         case UpdateCheckStatus.upToDate:
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('You are on the latest version!')),
@@ -112,138 +111,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _updateLoadingRoute = null;
       if (mounted) setState(() => _checkingForUpdates = false);
     }
-  }
-
-  void _showUpdateDialog(GitHubRelease release) {
-    showDialog(
-      context: context,
-      builder: (context) {
-        final theme = Theme.of(context);
-        return Dialog(
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-          backgroundColor: theme.colorScheme.surfaceContainerHigh,
-          child: Padding(
-            padding: const EdgeInsets.all(24.0),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.primaryContainer,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    ArcIcons.package,
-                    size: 32,
-                    color: theme.colorScheme.primary,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Update Available',
-                  style: theme.textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  release.version,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: theme.colorScheme.primary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                      maxHeight: MediaQuery.of(context).size.height * 0.4),
-                  child: Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.surface,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                          color: theme.colorScheme.outlineVariant
-                              .withValues(alpha: 0.5)),
-                    ),
-                    child: SingleChildScrollView(
-                      physics: const BouncingScrollPhysics(),
-                      child: MarkdownBody(
-                        data: release.body,
-                        styleSheet:
-                            MarkdownStyleSheet.fromTheme(theme).copyWith(
-                          p: theme.textTheme.bodyMedium,
-                          h1: theme.textTheme.titleMedium
-                              ?.copyWith(fontWeight: FontWeight.bold),
-                          h2: theme.textTheme.titleMedium
-                              ?.copyWith(fontWeight: FontWeight.bold),
-                          h3: theme.textTheme.titleSmall
-                              ?.copyWith(fontWeight: FontWeight.bold),
-                          listBullet: theme.textTheme.bodyMedium,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 24),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 24, vertical: 12),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16)),
-                      ),
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('Later'),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 24, vertical: 12),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16)),
-                      ),
-                      onPressed: () async {
-                        final messenger = ScaffoldMessenger.of(context);
-                        final route = ModalRoute.of(context);
-                        final navigator = Navigator.of(context);
-                        var opened = false;
-                        try {
-                          opened = await launchUrl(Uri.parse(release.url),
-                              mode: LaunchMode.externalApplication);
-                        } catch (_) {
-                          // Keep the release dialog available for another attempt.
-                        }
-                        if (!context.mounted) return;
-                        if (opened) {
-                          if (route != null &&
-                              route.isActive &&
-                              navigator.mounted) {
-                            navigator.removeRoute(route);
-                          }
-                        } else if (messenger.mounted) {
-                          messenger.showSnackBar(const SnackBar(
-                            content: Text(
-                                'Could not open the download page. Please try again.'),
-                          ));
-                        }
-                      },
-                      icon: const Icon(ArcIcons.download, size: 20),
-                      label: const Text('Download'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
   }
 
   List<String> get _tokens => _query
@@ -663,6 +530,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   MaterialPageRoute(builder: (_) => const AboutScreen()),
                 );
               },
+            ),
+          ),
+          _Entry(
+            title: 'What’s new',
+            keywords: 'update upgrade release notes office features',
+            child: ListTile(
+              leading: const Icon(ArcIcons.info),
+              title: const Text('What’s new'),
+              trailing: const Icon(ArcIcons.next),
+              onTap: () => unawaited(showInstalledReleaseNotes(context)),
             ),
           ),
           _Entry(

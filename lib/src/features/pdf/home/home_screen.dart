@@ -37,6 +37,7 @@ import '../../../shared/utils/glass_bottom_sheet.dart';
 import '../../../shared/widgets/sheet/app_components.dart';
 import '../../../shared/widgets/arc_pdf_mark.dart';
 import '../../updater/updater_service.dart';
+import '../../updater/update_dialog.dart';
 import '../../settings/settings_controller.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -78,6 +79,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   GitHubRelease? _availableUpdate;
   bool _isDownloadingUpdate = false;
+  bool _reviewingUpdate = false;
 
   @override
   void initState() {
@@ -110,7 +112,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
   }
 
-  Future<void> _downloadAndInstallUpdate() async {
+  Future<void> _reviewUpdate() async {
+    final release = _availableUpdate;
+    if (release == null || _reviewingUpdate) return;
+    setState(() => _reviewingUpdate = true);
+    try {
+      final abis = await UpdaterService.deviceAbis();
+      if (!mounted || _availableUpdate != release) return;
+      final apk = Platform.isAndroid
+          ? UpdaterService.selectApk(release, supportedAbis: abis)
+          : null;
+      final install = await showUpdateDetails(context, release, apk: apk);
+      if (install && mounted && _availableUpdate == release) {
+        await _downloadAndInstallUpdate(abis);
+      }
+    } finally {
+      if (mounted) setState(() => _reviewingUpdate = false);
+    }
+  }
+
+  Future<void> _downloadAndInstallUpdate(List<String> abis) async {
     final release = _availableUpdate;
     if (!mounted || release == null || _isDownloadingUpdate) return;
     if (!Platform.isAndroid) {
@@ -123,8 +144,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     setState(() => _isDownloadingUpdate = true);
     DynamicIslandNotification.show(context, 'Downloading update...',
         icon: ArcIcons.download);
+    File? file;
+    var handedToInstaller = false;
     try {
-      final file = await UpdaterService.downloadUpdate(release, client: client);
+      file = await UpdaterService.downloadUpdate(release,
+          client: client, supportedAbis: abis);
       if (!mounted || _availableUpdate?.version != release.version) return;
       // Never open an installer after leaving the page or backgrounding the app.
       final lifecycle = WidgetsBinding.instance.lifecycleState;
@@ -140,7 +164,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       if (result is Map && result['isSuccess'] == false) {
         throw StateError('Installer could not be opened');
       }
-      if (mounted) setState(() => _availableUpdate = null);
+      handedToInstaller = true;
     } catch (_) {
       if (mounted) {
         DynamicIslandNotification.show(
@@ -148,6 +172,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             icon: ArcIcons.error);
       }
     } finally {
+      if (!handedToInstaller && file != null) {
+        try {
+          await file.parent.delete(recursive: true);
+        } on FileSystemException {
+          // Temporary storage may already have been cleaned by Android.
+        }
+      }
       if (mounted) setState(() => _isDownloadingUpdate = false);
     }
   }
@@ -426,9 +457,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                   style: FilledButton.styleFrom(
                                     visualDensity: VisualDensity.compact,
                                   ),
-                                  onPressed: _isDownloadingUpdate
-                                      ? null
-                                      : _downloadAndInstallUpdate,
+                                  onPressed:
+                                      _isDownloadingUpdate || _reviewingUpdate
+                                          ? null
+                                          : _reviewUpdate,
                                   child: _isDownloadingUpdate
                                       ? SizedBox(
                                           width: 16,
@@ -436,7 +468,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                           child: CircularProgressIndicator(
                                               value: reduceMotion ? 0.5 : null,
                                               strokeWidth: 2))
-                                      : const Text('Update'),
+                                      : const Text('What’s new'),
                                 ),
                               ],
                             ),
