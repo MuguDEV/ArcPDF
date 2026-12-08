@@ -339,6 +339,20 @@ void main() {
     expect(initialCheckpoint.page, 3);
     expect(initialCheckpoint.pageCount, 3);
     final originalDocument = viewer.controller!.document;
+    // Prefetch starts after the initial viewport, which paints after the
+    // controller is ready. Let native PDFium work run between widget pumps.
+    for (var i = 0;
+        i < 100 &&
+            viewer.controller!.visibleRenderState.value !=
+                PdfVisibleRenderState.ready;
+        i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(viewer.controller!.visibleRenderState.value,
+        PdfVisibleRenderState.ready);
+    await tester.pump();
     // Settings changes update render budgets without reopening the PDF.
     final settings = container.read(settingsControllerProvider.notifier);
     for (final preset in [
@@ -362,6 +376,8 @@ void main() {
       expect(
           updated.params.maxImageBytesCachedOnMemory, expectedMb * 1024 * 1024);
       expect(updated.params.verticalCacheExtent, expectedExtent);
+      expect(updated.params.imageCacheBudget!.maximumBytes,
+          expectedMb * 1024 * 1024);
       expect(updated.controller!.document, same(originalDocument));
     }
     expect(find.byType(PopupMenuButton<String>), findsNothing);

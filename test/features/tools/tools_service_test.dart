@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui';
 
+import 'package:arcpdf/src/features/tools/job_queue.dart';
 import 'package:arcpdf/src/features/tools/tools_service.dart';
 import 'package:arcpdf/src/features/tools/tool_failure.dart';
 import 'package:arcpdf/src/features/tools/utils/page_selection.dart';
@@ -229,6 +230,40 @@ void main() {
     for (final image in images) {
       verify(() => image.dispose()).called(1);
     }
+    verify(() => document.dispose()).called(1);
+  });
+
+  test('cancelling image export joins the encoder and removes output',
+      () async {
+    final document = _Document();
+    final page = _Page();
+    final image = _Image();
+    when(() => document.pages).thenReturn([page, page]);
+    when(() => document.dispose()).thenAnswer((_) async {});
+    when(() => page.width).thenReturn(2);
+    when(() => page.height).thenReturn(2);
+    when(() => page.render(fullWidth: 4, fullHeight: 4))
+        .thenAnswer((_) async => image);
+    when(() => image.width).thenReturn(4);
+    when(() => image.height).thenReturn(4);
+    when(() => image.pixels).thenReturn(Uint8List(64));
+
+    late JobHandle<String?> job;
+    await expectLater(
+      ToolsService.pdfToImages(
+        source,
+        temp.path,
+        openDocument: (_) async => document,
+        onHandle: (handle) => job = handle,
+        onProgress: (progress) {
+          if (progress.percentage == .5) job.cancel();
+        },
+      ),
+      throwsA(isA<JobCancelledException>()),
+    );
+    expect(temp.listSync().whereType<Directory>(), isEmpty);
+    verify(() => page.render(fullWidth: 4, fullHeight: 4)).called(1);
+    verify(() => image.dispose()).called(1);
     verify(() => document.dispose()).called(1);
   });
 

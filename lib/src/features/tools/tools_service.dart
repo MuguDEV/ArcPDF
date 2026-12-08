@@ -629,7 +629,11 @@ class ToolsService {
       try {
         await checkCancelled?.call();
         return saved;
-      } on JobCancelledException {
+      } catch (error) {
+        if (error is! JobCancelledException &&
+            error is! NativeJobCancelledException) {
+          rethrow;
+        }
         final file = File(saved);
         if (await file.exists()) await file.delete();
         rethrow;
@@ -744,6 +748,7 @@ class ToolsService {
       if (output != null && await output.exists()) {
         await output.delete(recursive: true);
       }
+      if (error is JobCancelledException) rethrow;
       throw ToolFailure.from(error, path: inputPath);
     } finally {
       await document?.dispose();

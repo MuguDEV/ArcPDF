@@ -209,17 +209,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ],
           ]
         : null;
-    final rowIndices = <String, int>{
-      if (folderRows != null)
-        for (var index = 0; index < folderRows.length; index++)
-          if (folderRows[index].item case final item?)
-            item.path: index
-          else
+    final rowIndices = folderRows != null
+        ? <String, int>{
+            for (var index = 0; index < folderRows.length; index++)
+              if (folderRows[index].item case final item?) item.path: index,
+          }
+        : <String, int>{
             for (var index = 0; index < ordered.length; index++)
               ordered[index].path: index +
                   pinnedHeadingCount +
                   (showOtherHeading && index >= pinned.length ? 1 : 0),
-    };
+          };
     int? rowIndex(Key key) =>
         key is ValueKey<String> ? rowIndices[key.value] : null;
     final theme = Theme.of(context);
