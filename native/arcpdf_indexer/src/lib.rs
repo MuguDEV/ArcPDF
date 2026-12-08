@@ -158,7 +158,7 @@ struct ScanResponse {
     stats: ScanStats,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct CacheEntry {
     fingerprint: FileFingerprint,
@@ -445,13 +445,29 @@ fn inspect_pdf(file: &mut File, size: u64) -> Option<bool> {
     Some(false)
 }
 
-fn validate_pdf(path: &Path, cached: &HashMap<String, CacheEntry>) -> Option<PdfEntry> {
-    let metadata = fs::symlink_metadata(path).ok()?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return None;
+fn open_scan_file(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A file can be replaced while we walk. Do not follow a symlink or
+        // block opening a pipe in place of a regular document.
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
     }
-    // Check current access even on a cache hit, and fingerprint the open file.
-    let mut file = File::open(path).ok()?;
+    #[cfg(not(unix))]
+    {
+        if fs::symlink_metadata(path)?.file_type().is_symlink() {
+            return Err(io::Error::other("symlink is outside the scan"));
+        }
+        File::open(path)
+    }
+}
+
+fn validate_pdf(path: &Path, cached: &HashMap<String, CacheEntry>) -> Option<PdfEntry> {
+    // Check access even on a cache hit, then fingerprint the same descriptor.
+    let mut file = open_scan_file(path).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() {
         return None;
@@ -612,8 +628,9 @@ fn walk_concurrently(
 }
 
 fn hash_file(entry: &PdfEntry, control: Option<&Arc<JobRecord>>) -> Option<String> {
-    let mut file = File::open(&entry.path).ok()?;
-    if file_fingerprint(&file.metadata().ok()?) != entry.fingerprint {
+    let mut file = open_scan_file(Path::new(&entry.path)).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || file_fingerprint(&metadata) != entry.fingerprint {
         return None;
     }
     let mut hasher = blake3::Hasher::new();
@@ -821,7 +838,11 @@ fn scan_controlled(
     );
     let (duplicate_groups, files_hashed, cache_hits) =
         find_duplicates(&files, &cached, &fresh, workers, control)?;
-    save_cache(request.cache_path.as_deref(), &fresh.into_inner().unwrap());
+    let fresh = fresh.into_inner().unwrap();
+    // A routine refresh must not continually rewrite an identical cache.
+    if fresh != cached {
+        save_cache(request.cache_path.as_deref(), &fresh);
+    }
     if let Some(record) = control {
         record.update("Finalizing index", None, files.len(), Some(files.len()));
     }
@@ -1656,12 +1677,16 @@ empty___";
                 max_workers: Some(2),
             })
         };
+        use std::os::unix::fs::MetadataExt;
+        let cache = root.join("cache.json");
         let cold = run();
+        let cache_inode = fs::metadata(&cache).unwrap().ino();
         assert_eq!(cold.stats.files_hashed, 3);
         assert_eq!(cold.stats.metadata_cache_hits, 0);
         let warm = run();
         assert_eq!(warm.stats.cache_hits, 3);
         assert_eq!(warm.stats.metadata_cache_hits, 3);
+        assert_eq!(fs::metadata(&cache).unwrap().ino(), cache_inode);
         fs::remove_file(b).unwrap();
         let modified = fs::metadata(&a).unwrap().modified().unwrap();
         fs::write(
