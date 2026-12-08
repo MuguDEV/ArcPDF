@@ -198,6 +198,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final ordered = pinned.isEmpty
         ? items
         : [...pinned, ...items.where((item) => !pins.contains(item.path))];
+    final showOtherHeading = pinned.isNotEmpty && pinned.length < items.length;
     final theme = Theme.of(context);
     final settings = ref.watch(settingsControllerProvider);
 
@@ -755,7 +756,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                   style: theme.textTheme.titleMedium),
                             );
                           }
-                          final itemIndex = pinned.isEmpty ? index : index - 1;
+                          if (showOtherHeading && index == pinned.length + 1) {
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 8, bottom: 8),
+                              child: Text('Other PDFs',
+                                  style: theme.textTheme.titleMedium),
+                            );
+                          }
+                          final itemIndex = index -
+                              (pinned.isEmpty ? 0 : 1) -
+                              (showOtherHeading && index > pinned.length + 1
+                                  ? 1
+                                  : 0);
                           final item = ordered[itemIndex];
                           return Padding(
                             key: ValueKey(item.path),
@@ -764,7 +776,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 key: ValueKey('list_${item.path}')),
                           );
                         },
-                        itemCount: ordered.length + (pinned.isEmpty ? 0 : 1),
+                        itemCount: ordered.length +
+                            (pinned.isEmpty ? 0 : 1) +
+                            (showOtherHeading ? 1 : 0),
                       ),
                     ),
 

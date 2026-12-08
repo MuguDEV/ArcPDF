@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:arcpdf/src/features/settings/settings_controller.dart';
 import 'package:arcpdf/src/features/tools/pages/merge_pdfs_page.dart';
+import 'package:arcpdf/src/features/tools/conversion_service.dart';
 import 'package:arcpdf/src/features/tools/pages/rearrange_pages_page.dart';
 import 'package:arcpdf/src/features/pdf/domain/pdf_file_item.dart';
 import 'package:pdfrx/pdfrx.dart' as rx;
@@ -76,6 +77,50 @@ void main() {
     verify(() => document.dispose()).called(1);
     expect(tester.takeException(), isNull);
   });
+  testWidgets('organizer duplicates a selected page and reverses the order',
+      (tester) async {
+    final source = await tester.runAsync(() async {
+      rx.Pdfrx.cacheDirectoryPath ??= Directory.systemTemp.path;
+      final bytes = await ConversionService.notesPdf(
+        ConversionService.readNotes('Example page', useMarkdown: false),
+        numbers: false,
+      );
+      return rx.PdfDocument.openData(bytes);
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: RearrangePagesPage(
+          initialFile: initialFile(), openDocument: (_) async => source!),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Actions for page 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Duplicate page'));
+    await tester.pumpAndSettle();
+    expect(find.text('Page 1 · Source 1'), findsOneWidget);
+    expect(find.text('Page 2 · Source 1'), findsOneWidget);
+    final first = find
+        .ancestor(
+            of: find.text('Page 1 · Source 1'), matching: find.byType(Row))
+        .first;
+    await tester
+        .tap(find.descendant(of: first, matching: find.byType(Checkbox)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Page order actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Duplicate selected pages'));
+    await tester.pumpAndSettle();
+    expect(find.text('Page 3 · Source 1'), findsOneWidget);
+    await tester.tap(find.byTooltip('Page order actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reverse page order'));
+    await tester.pumpAndSettle();
+    expect(find.text('Extract selected pages (1)'), findsOneWidget);
+    final selected =
+        tester.widgetList<Checkbox>(find.byType(Checkbox)).toList();
+    expect(selected.map((checkbox) => checkbox.value), [false, false, true]);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('merge deduplicates inputs and uses adjusted reorder indices',
       (tester) async {
     final box = _MockBox();

@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:pdfrx/pdfrx.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as syncfusion;
 import 'job_queue.dart';
+import 'pdf_document_properties.dart';
 import '../../core/native/native_job_runtime.dart';
 import '../../core/platform/android_job_service.dart';
 import 'utils/page_selection.dart';
@@ -413,6 +414,13 @@ class ToolsService {
               inputPath, outputPath, title, author, subject, keywords),
           onProgress: onProgress,
           checkCancelled: checkCancelled);
+
+  /// Clears the document information dictionary and document-level XMP.
+  /// A full rewrite avoids carrying an older metadata revision into the copy.
+  static Future<String> removePdfDocumentProperties(
+          String inputPath, String outputPath) async =>
+      save(await Isolate.run(() => pdfWithoutDocumentProperties(inputPath)),
+          outputPath);
 
   static syncfusion.PdfPage addPage(syncfusion.PdfDocument document, Size size,
       {syncfusion.PdfPageRotateAngle rotation =

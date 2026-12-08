@@ -90,7 +90,7 @@ class _MetadataEditorPageState extends ConsumerState<MetadataEditorPage> {
     }
   }
 
-  Future<void> _handleSave() async {
+  Future<void> _handleSave({bool remove = false}) async {
     if (_selectedFiles.isEmpty || _isProcessing || _isLoadingInfo) return;
     FocusScope.of(context).unfocus();
     ref.read(hapticServiceProvider).mediumImpact();
@@ -101,12 +101,14 @@ class _MetadataEditorPageState extends ConsumerState<MetadataEditorPage> {
     final subject = _subjectController.text.trim();
     final keywords = _keywordsController.text.trim();
     try {
-      final saveAsCopy = await showModalBottomSheet<bool>(
-        context: context,
-        backgroundColor: Colors.transparent,
-        isScrollControlled: true,
-        builder: (_) => const _SaveOptionsSheet(),
-      );
+      final saveAsCopy = remove
+          ? true
+          : await showModalBottomSheet<bool>(
+              context: context,
+              backgroundColor: Colors.transparent,
+              isScrollControlled: true,
+              builder: (_) => const _SaveOptionsSheet(),
+            );
       if (saveAsCopy == null || !mounted) return;
       final targetDir = saveAsCopy
           ? await ToolsDirectoryUtil.getDefaultOutputDirectory()
@@ -116,22 +118,30 @@ class _MetadataEditorPageState extends ConsumerState<MetadataEditorPage> {
         var outputPath = file.path;
         if (saveAsCopy) {
           final base = p.basenameWithoutExtension(file.path);
-          outputPath = p.join(targetDir, '${base}_meta.pdf');
+          final suffix = remove ? 'no_properties' : 'meta';
+          outputPath = p.join(targetDir, '${base}_$suffix.pdf');
           var counter = 1;
           while (File(outputPath).existsSync()) {
-            outputPath = p.join(targetDir, '${base}_meta_$counter.pdf');
+            outputPath = p.join(targetDir, '${base}_${suffix}_$counter.pdf');
             counter++;
           }
         }
-        final result = await ToolsService.editPdfMetadata(
-          inputPath: file.path,
-          outputPath: outputPath,
-          title: title,
-          author: author,
-          subject: subject,
-          keywords: keywords,
-        );
-        if (result != null) results.add(result);
+        try {
+          final result = remove
+              ? await ToolsService.removePdfDocumentProperties(
+                  file.path, outputPath)
+              : await ToolsService.editPdfMetadata(
+                  inputPath: file.path,
+                  outputPath: outputPath,
+                  title: title,
+                  author: author,
+                  subject: subject,
+                  keywords: keywords,
+                );
+          if (result != null) results.add(result);
+        } catch (_) {
+          // Continue the batch and make completed outputs available below.
+        }
       }
       if (!mounted) return;
       if (results.isNotEmpty) {
@@ -143,10 +153,10 @@ class _MetadataEditorPageState extends ConsumerState<MetadataEditorPage> {
           title: results.isEmpty
               ? 'Update Failed'
               : results.length == files.length
-                  ? 'Metadata Updated!'
+                  ? (remove ? 'Properties removed' : 'Metadata updated')
                   : 'Partial Update',
           message:
-              'Updated properties for ${results.length} out of ${files.length} files.',
+              '${remove ? 'Removed document properties from' : 'Updated properties for'} ${results.length} of ${files.length} files.',
           outputFiles: results,
           outputPath: results.isEmpty
               ? null
@@ -339,6 +349,19 @@ class _MetadataEditorPageState extends ConsumerState<MetadataEditorPage> {
                           ),
                         ),
                       ).animate().fadeIn(delay: 100.ms),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: _isProcessing
+                            ? null
+                            : () => _handleSave(remove: true),
+                        icon: const Icon(ArcIcons.remove),
+                        label: const Text('Remove properties and save a copy'),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Clears document properties. Page content, comments, and attachments can still contain personal information.',
+                        style: theme.textTheme.bodySmall,
+                      ),
                     ],
                   ],
                   const SizedBox(height: 48),

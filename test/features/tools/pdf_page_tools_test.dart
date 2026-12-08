@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
 
@@ -10,6 +11,10 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
+// Generate a real XMP packet in the fixture.
+// ignore: implementation_imports
+import 'package:syncfusion_flutter_pdf/src/pdf/implementation/pdf_document/pdf_document_information.dart'
+    show PdfDocumentInformationHelper;
 
 class _SheetPaths extends PathProviderPlatform {
   _SheetPaths(this.directory);
@@ -69,6 +74,64 @@ void main() {
     addTearDown(source.dispose);
     expect(source.pages.first.width, 200);
     expect(source.pages.first.rotation, PdfPageRotation.none);
+  });
+
+  test('reversed pages and duplicates keep independent edits', () async {
+    final path = p.join(directory.path, 'duplicates.pdf');
+    await PdfPageTools.organize(input, path, [
+      (number: 2, turns: 0, crop: fullPageCrop),
+      (number: 1, turns: 1, crop: const Rect.fromLTRB(0, 0, .8, 1)),
+      (number: 1, turns: 0, crop: fullPageCrop),
+    ]);
+    final output = await PdfDocument.openFile(path);
+    addTearDown(output.dispose);
+    expect(output.pages.map((page) => page.width), [400, 240, 200]);
+    expect(output.pages.map((page) => page.rotation), [
+      PdfPageRotation.clockwise90,
+      PdfPageRotation.clockwise90,
+      PdfPageRotation.none,
+    ]);
+    final text = await Future.wait(
+        output.pages.map((page) => page.loadStructuredText()));
+    expect(text.map((page) => page.fullText.trim()),
+        ['Second page', 'First page', 'First page']);
+  });
+
+  test('removing properties rewrites Info and XMP while keeping page content',
+      () async {
+    final path = p.join(directory.path, 'with_properties.pdf');
+    final document = sf.PdfDocument();
+    final info = document.documentInformation
+      ..title = 'InternalTitle123'
+      ..author = 'PrivateAuthor456'
+      ..creator = 'HiddenCreator789'
+      ..subject = 'HiddenSubject';
+    PdfDocumentInformationHelper.getHelper(info).xmpMetadata;
+    final page = document.pages.add();
+    page.graphics.drawString('Keep visible text',
+        sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 12));
+    final original = document.saveSync();
+    document.dispose();
+    final before = latin1.decode(original);
+    expect(before, contains('/Metadata'));
+    expect(before, contains('PrivateAuthor456'));
+    await File(path).writeAsBytes(original);
+    final output = p.join(directory.path, 'without_properties.pdf');
+    await ToolsService.removePdfDocumentProperties(path, output);
+    final after = latin1.decode(await File(output).readAsBytes());
+    expect(after, isNot(contains('/Metadata')));
+    expect(after, isNot(contains('PrivateAuthor456')));
+    expect(after, isNot(contains('HiddenCreator789')));
+    final savedInfo = await ToolsService.readPdfMetadata(output);
+    expect(savedInfo?.author, '');
+    expect(savedInfo?.title, '');
+    final documentView = await PdfDocument.openFile(output);
+    addTearDown(documentView.dispose);
+    final text = await documentView.pages.single.loadStructuredText();
+    expect(text.fullText, contains('Keep visible text'));
+    expect(await File(path).readAsBytes(), original);
+    await expectLater(ToolsService.removePdfDocumentProperties(path, path),
+        throwsA(isA<FileSystemException>()));
   });
 
   test('page numbers apply to the requested pages and remain visible',

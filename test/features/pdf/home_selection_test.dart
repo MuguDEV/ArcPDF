@@ -252,6 +252,7 @@ void main() {
     scroll.position.jumpTo(0);
     await tester.pumpAndSettle();
     expect(find.text('Pinned'), findsOneWidget);
+    expect(find.text('Other PDFs'), findsOneWidget);
     expect(find.text('Page 7 of 12'), findsOneWidget);
     expect(tester.getTopLeft(find.text('Gamma')).dy,
         lessThan(tester.getTopLeft(find.text('Alpha')).dy));
@@ -263,6 +264,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(library.state.pins, isEmpty);
     expect(find.text('Pinned'), findsNothing);
+    expect(find.text('Other PDFs'), findsNothing);
   });
 
   testWidgets(

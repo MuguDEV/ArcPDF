@@ -76,7 +76,7 @@ class ToolsScreen extends ConsumerWidget {
                     ),
                     ToolCard(
                       title: 'Organize pages',
-                      subtitle: 'Reorder, extract, rotate, or crop pages',
+                      subtitle: 'Reorder, reverse, duplicate, crop, or extract',
                       icon: ArcIcons.grid,
                       onTap: () {
                         ref.read(hapticServiceProvider).lightImpact();
@@ -93,7 +93,7 @@ class ToolsScreen extends ConsumerWidget {
                     ToolCard(
                       title: 'Edit metadata',
                       horizontal: true,
-                      subtitle: 'Update title and author',
+                      subtitle: 'Edit or remove document properties',
                       icon: ArcIcons.info,
                       onTap: () {
                         ref.read(hapticServiceProvider).lightImpact();

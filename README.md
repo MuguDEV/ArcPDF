@@ -173,9 +173,9 @@ All tools work locally and publish output only after the operation succeeds.
 | --- | --- |
 | Merge PDFs | Reorder inputs and combine them through the native PDF backend. |
 | Split PDF | Create files by page range, fixed intervals, or odd and even page numbers. |
-| Organize pages | Reorder, rotate, crop, remove, or extract selected pages into a new PDF. |
+| Organize pages | Reorder, reverse, duplicate, rotate, crop, remove, or extract pages into a new PDF. |
 | Compress PDF | Choose a quality profile, preview estimated/actual sizes, and process pages with bounded workers. |
-| Edit metadata | Update title, author, subject, and keywords using staged replacement. |
+| Edit metadata | Update title, author, subject, and keywords, or save a copy with document properties and document-level XMP removed. |
 | Add page numbers | Choose pages, the starting number, and a header or footer position. |
 | Add watermark | Stamp selected pages with centered text or a PNG or JPEG logo at adjustable opacity. |
 | Extract embedded images | Save embedded photos and bitmap graphics at their stored pixel dimensions. |
@@ -190,9 +190,14 @@ existing outputs, and timeouts. The progress dialog shows stages and completion
 instead of presenting every failure as a generic error.
 
 In **Organize pages**, select the checkboxes to extract pages in the current
-order. Use a page’s action menu to rotate it or preview changes to its crop
-margins. Cropping changes the visible page area. Hidden content can still
-exist in the PDF.
+order. The page order menu reverses the list or duplicates the selection.
+Each duplicate starts with the selected page’s crop and rotation and can
+be edited independently. Cropping changes the visible page area. Hidden
+content can still exist in the PDF.
+
+**Remove properties and save a copy** removes document-level information
+and XMP. Page content, annotations, and attachments may contain their own
+personal information.
 
 **Extract embedded images** keeps standalone JPEG streams and saves other
 supported image encodings as PNG. It skips unsupported image objects and
