@@ -11,6 +11,8 @@ import '../utils/run_tool_action.dart';
 import '../widgets/in_app_pdf_selector.dart';
 import '../utils/tools_directory_util.dart';
 import '../job_queue.dart';
+import '../../../shared/widgets/empty_state.dart';
+import '../widgets/tool_scaffold.dart';
 import '../../pdf/home/widgets/pdf_thumbnail.dart';
 
 class MergePdfsPage extends StatefulWidget {
@@ -68,31 +70,16 @@ class _MergePdfsPageState extends State<MergePdfsPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Scaffold(
+    return ToolScaffold(
       appBar: AppBar(title: const Text('Merge PDFs')),
       body: Column(
         children: [
           Expanded(
             child: _selectedFiles.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(ArcIcons.document,
-                            size: 64,
-                            color: theme.colorScheme.onSurfaceVariant
-                                .withValues(alpha: 0.5)),
-                        const SizedBox(height: 16),
-                        Text(
-                          'No PDFs selected yet.\nTap "Add Files" to begin.',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant
-                                .withValues(alpha: 0.7),
-                          ),
-                        ),
-                      ],
-                    ),
+                ? const ArcEmptyState(
+                    icon: ArcIcons.document,
+                    title: 'No PDFs selected',
+                    subtitle: 'Choose two or more PDFs to combine.',
                   )
                 : ReorderableListView.builder(
                     buildDefaultDragHandles: false,

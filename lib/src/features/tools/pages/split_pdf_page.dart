@@ -14,6 +14,8 @@ import '../utils/tools_directory_util.dart';
 import '../job_queue.dart';
 import '../../pdf/home/widgets/pdf_thumbnail.dart';
 
+import '../../../shared/widgets/empty_state.dart';
+import '../widgets/tool_scaffold.dart';
 import '../../pdf/domain/pdf_file_item.dart';
 
 class SplitPdfPage extends StatefulWidget {
@@ -100,31 +102,16 @@ class _SplitPdfPageState extends State<SplitPdfPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Scaffold(
+    return ToolScaffold(
       appBar: AppBar(title: const Text('Split PDF')),
       body: Column(
         children: [
           Expanded(
             child: _selectedFile == null
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(ArcIcons.document,
-                            size: 64,
-                            color: theme.colorScheme.onSurfaceVariant
-                                .withValues(alpha: 0.5)),
-                        const SizedBox(height: 16),
-                        Text(
-                          'No PDF selected yet.\nTap "Select PDF" to begin.',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant
-                                .withValues(alpha: 0.7),
-                          ),
-                        ),
-                      ],
-                    ),
+                ? const ArcEmptyState(
+                    icon: ArcIcons.split,
+                    title: 'No PDF selected',
+                    subtitle: 'Choose a PDF to split into separate files.',
                   )
                 : SingleChildScrollView(
                     padding: const EdgeInsets.all(16),

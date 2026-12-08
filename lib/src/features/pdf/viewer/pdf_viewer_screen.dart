@@ -44,6 +44,7 @@ import 'arc_outline_node.dart';
 import 'reader_controls_sheet.dart';
 import 'reader_search_results.dart';
 import '../../../shared/widgets/arc_bouncy_button.dart';
+import '../../../shared/widgets/arc_content_width.dart';
 import '../../../shared/theme/arc_colors.dart';
 
 const _readerSpeechChannel = MethodChannel('com.arcpdf.app/reader_speech');
@@ -1150,15 +1151,18 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
             top: MediaQuery.paddingOf(context).top + 8,
             left: 12,
             right: 12,
-            child: _buildChrome(
-              reducedMotion: reducedMotion,
-              offset: const Offset(0, -1.5),
-              child: _FrostedBar(
-                useBlur: isBlurEnabled,
-                useLiquidGlass: isLiquidGlass,
-                child: _isSearching
-                    ? _buildSearchBar()
-                    : _buildReaderHeader(ready),
+            child: ArcContentWidth(
+              maxWidth: 800,
+              child: _buildChrome(
+                reducedMotion: reducedMotion,
+                offset: const Offset(0, -1.5),
+                child: _FrostedBar(
+                  useBlur: isBlurEnabled,
+                  useLiquidGlass: isLiquidGlass,
+                  child: _isSearching
+                      ? _buildSearchBar()
+                      : _buildReaderHeader(ready),
+                ),
               ),
             ),
           ),
@@ -1167,13 +1171,16 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
               bottom: MediaQuery.viewPaddingOf(context).bottom + 12,
               left: 12,
               right: 12,
-              child: _buildChrome(
-                reducedMotion: reducedMotion,
-                offset: const Offset(0, 1.5),
-                child: _FrostedBar(
-                  useBlur: isBlurEnabled,
-                  useLiquidGlass: isLiquidGlass,
-                  child: _buildPageBar(ready),
+              child: ArcContentWidth(
+                maxWidth: 640,
+                child: _buildChrome(
+                  reducedMotion: reducedMotion,
+                  offset: const Offset(0, 1.5),
+                  child: _FrostedBar(
+                    useBlur: isBlurEnabled,
+                    useLiquidGlass: isLiquidGlass,
+                    child: _buildPageBar(ready),
+                  ),
                 ),
               ),
             ),
@@ -1182,7 +1189,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
               bottom: MediaQuery.viewPaddingOf(context).bottom + 12,
               left: 12,
               right: 12,
-              child: _buildSelectionBar(),
+              child:
+                  ArcContentWidth(maxWidth: 400, child: _buildSelectionBar()),
             ),
         ],
       ),
@@ -1378,8 +1386,11 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     final tabIndex = matchingIndex >= 0 ? matchingIndex : tabsState.activeIndex;
     final hasPrevious = tabIndex > 0;
     final hasNext = tabIndex >= 0 && tabIndex < tabsState.tabs.length - 1;
-    final showArrowButtons =
-        MediaQuery.sizeOf(context).width >= 520 && tabsState.tabs.length > 1;
+    final showArrowButtons = MediaQuery.sizeOf(context).width -
+                MediaQuery.paddingOf(context).horizontal >=
+            520 &&
+        MediaQuery.textScalerOf(context).scale(16) <= 24 &&
+        tabsState.tabs.length > 1;
 
     void selectTab(int index) {
       if (index < 0 || index >= tabsState.tabs.length || index == tabIndex) {

@@ -12,6 +12,7 @@ import '../../pdf/application/pdf_library_controller.dart';
 import '../utils/tools_directory_util.dart';
 import '../widgets/in_app_pdf_selector.dart';
 import '../tools_service.dart';
+import '../widgets/tool_scaffold.dart';
 import '../tool_action_dialog.dart';
 
 class MetadataEditorPage extends ConsumerStatefulWidget {
@@ -215,7 +216,7 @@ class _MetadataEditorPageState extends ConsumerState<MetadataEditorPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
-    return Scaffold(
+    return ToolScaffold(
       backgroundColor: theme.colorScheme.surface,
       body: CustomScrollView(
         slivers: [

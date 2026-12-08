@@ -10,6 +10,8 @@ import 'package:path_provider/path_provider.dart';
 import '../tools_service.dart';
 import '../utils/run_tool_action.dart';
 import '../utils/tools_directory_util.dart';
+import '../../../shared/widgets/empty_state.dart';
+import '../widgets/tool_scaffold.dart';
 import '../job_queue.dart';
 
 class ImagesToPdfPage extends StatefulWidget {
@@ -105,31 +107,16 @@ class _ImagesToPdfPageState extends State<ImagesToPdfPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
-    return Scaffold(
+    return ToolScaffold(
       appBar: AppBar(title: const Text('Images to PDF')),
       body: Column(
         children: [
           Expanded(
             child: _selectedFiles.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(ArcIcons.image,
-                            size: 64,
-                            color: theme.colorScheme.onSurfaceVariant
-                                .withValues(alpha: 0.5)),
-                        const SizedBox(height: 16),
-                        Text(
-                          'No images selected yet.\nTap "Add Images" to begin.',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant
-                                .withValues(alpha: 0.7),
-                          ),
-                        ),
-                      ],
-                    ),
+                ? const ArcEmptyState(
+                    icon: ArcIcons.image,
+                    title: 'No images selected',
+                    subtitle: 'Choose images to combine into a PDF.',
                   )
                 : ReorderableListView.builder(
                     buildDefaultDragHandles: false,

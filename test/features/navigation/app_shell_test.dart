@@ -149,7 +149,9 @@ void main() {
   for (final brightness in Brightness.values) {
     testWidgets('shared theme renders primary screens in ${brightness.name}',
         (tester) async {
-      await tester.binding.setSurfaceSize(const Size(390, 844));
+      const tablet = bool.fromEnvironment('ARC_UI_TABLET_PREVIEW');
+      await tester.binding.setSurfaceSize(
+          tablet ? const Size(1100, 800) : const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.runAsync(() async {
         final fontDirectory = File(Platform.resolvedExecutable)
@@ -217,6 +219,91 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('shell adapts to phone, landscape, and tablet constraints',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final container = _shellContainer();
+    final scaler = ValueNotifier<double>(1);
+    addTearDown(scaler.dispose);
+    final navigation = container.read(navigationControllerProvider.notifier);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        builder: (context, child) => ValueListenableBuilder<double>(
+          valueListenable: scaler,
+          builder: (context, scale, _) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: TextScaler.linear(scale),
+              disableAnimations: true,
+            ),
+            child: child!,
+          ),
+        ),
+        home: const AppShell(),
+      ),
+    ));
+    Future<void> resize(Size size, double scale) async {
+      tester.view.physicalSize = size;
+      scaler.value = scale;
+      await tester.pumpAndSettle();
+    }
+
+    final dock = find.byKey(const ValueKey('floating-navigation-dock'));
+    for (final (size, scale) in [
+      (const Size(320, 720), 3.0),
+      (const Size(440, 900), 1.0),
+      (const Size(760, 400), 1.0),
+      (const Size(640, 360), 3.0),
+      (const Size(800, 1120), 2.0),
+      (const Size(1280, 800), 1.0),
+    ]) {
+      await resize(size, scale);
+      for (var index = 0; index < 5; index++) {
+        navigation.setIndex(index);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull,
+            reason: 'Viewport $size at $scale text scale, tab $index');
+        expect(tester.getRect(dock).bottom, lessThanOrEqualTo(size.height));
+      }
+    }
+
+    navigation.setIndex(0);
+    await tester.pumpAndSettle();
+    final cards = find.descendant(
+        of: find.byType(HomeScreen), matching: find.byType(PdfCustomCard));
+    await tester.scrollUntilVisible(cards.first, 150,
+        scrollable: find.byType(Scrollable).first);
+    expect(
+        tester.getTopLeft(cards.first).dy, tester.getTopLeft(cards.at(1)).dy);
+    await resize(const Size(1280, 800), 2);
+    expect(tester.getTopLeft(cards.at(1)).dy,
+        greaterThan(tester.getTopLeft(cards.first).dy));
+
+    await resize(const Size(760, 400), 1);
+    expect(tester.getSize(dock).height, lessThan(64));
+    navigation.setIndex(3);
+    await resize(const Size(1280, 800), 1);
+    final merge = find.text('Merge PDFs');
+    expect(tester.getTopLeft(merge).dy,
+        tester.getTopLeft(find.text('Split PDF')).dy);
+    expect(tester.getTopLeft(merge).dx, greaterThan(40));
+    await tester.tap(merge);
+    await tester.pumpAndSettle();
+    expect(
+        tester.getSize(find.byType(OutlinedButton).first).width, lessThan(380));
+
+    // Resizing an open route must leave the tool and its actions available.
+    await resize(const Size(320, 680), 3);
+    expect(find.text('Add Files'), findsWidgets);
+    await resize(const Size(640, 320), 3);
+    expect(find.text('Add Files').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   for (final direction in TextDirection.values) {
     testWidgets('dock labels and selection fit 3x text in $direction',

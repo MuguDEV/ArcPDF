@@ -11,11 +11,15 @@ class ToolCollection extends StatelessWidget {
   Widget build(BuildContext context) =>
       LayoutBuilder(builder: (context, constraints) {
         final largeText = MediaQuery.textScalerOf(context).scale(16) > 22;
-        final columns = largeText || constraints.maxWidth < 330
+        final columns = children.length == 1
             ? 1
-            : constraints.maxWidth >= 700
-                ? 3
-                : 2;
+            : switch (constraints.maxWidth) {
+                >= 1040 when !largeText => 4,
+                >= 700 when !largeText => 3,
+                >= 760 when largeText => 2,
+                >= 330 when !largeText => 2,
+                _ => 1,
+              };
         return Column(children: [
           for (var row = 0; row < children.length; row += columns)
             Padding(
@@ -24,11 +28,13 @@ class ToolCollection extends StatelessWidget {
                   child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (var col = 0;
-                      col < columns && row + col < children.length;
-                      col++) ...[
+                  for (var col = 0; col < columns; col++) ...[
                     if (col > 0) const SizedBox(width: 12),
-                    Expanded(child: children[row + col]),
+                    Expanded(
+                      child: row + col < children.length
+                          ? children[row + col]
+                          : const SizedBox.shrink(),
+                    ),
                   ],
                 ],
               )),
@@ -43,12 +49,10 @@ class ToolCard extends StatelessWidget {
       required this.title,
       required this.subtitle,
       required this.icon,
-      this.horizontal = false,
       required this.onTap});
   final String title;
   final String subtitle;
   final IconData icon;
-  final bool horizontal;
   final VoidCallback onTap;
 
   @override
@@ -85,33 +89,24 @@ class ToolCard extends StatelessWidget {
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(16),
-          child: horizontal && !largeText
-              ? Row(children: [
-                  badge,
-                  const SizedBox(width: 16),
-                  Expanded(child: content),
-                  const SizedBox(width: 8),
-                  Icon(ArcIcons.forward,
-                      size: 18, color: colors.onSurfaceVariant)
-                ])
-              : largeText
-                  ? Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [badge, const SizedBox(height: 12), content])
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                          Row(children: [
-                            badge,
-                            const Spacer(),
-                            Icon(ArcIcons.forward,
-                                size: 18, color: colors.onSurfaceVariant)
-                          ]),
-                          const SizedBox(height: 16),
-                          content
-                        ]),
+          child: largeText
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [badge, const SizedBox(height: 12), content])
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                      Row(children: [
+                        badge,
+                        const Spacer(),
+                        Icon(ArcIcons.forward,
+                            size: 18, color: colors.onSurfaceVariant)
+                      ]),
+                      const SizedBox(height: 16),
+                      content
+                    ]),
         ),
       ),
     );

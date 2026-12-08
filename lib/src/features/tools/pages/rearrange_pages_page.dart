@@ -12,6 +12,8 @@ import '../widgets/in_app_pdf_selector.dart';
 import '../utils/tools_directory_util.dart';
 import '../job_queue.dart';
 
+import '../../../shared/widgets/empty_state.dart';
+import '../widgets/tool_scaffold.dart';
 import '../../pdf/domain/pdf_file_item.dart';
 
 class RearrangePagesPage extends StatefulWidget {
@@ -173,7 +175,8 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
-    return Scaffold(
+    return ToolScaffold(
+      maxWidth: 880,
       appBar: AppBar(
         title: const Text('Organize pages'),
         actions: [
@@ -207,25 +210,10 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
         children: [
           Expanded(
             child: _selectedFile == null
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(ArcIcons.merge,
-                            size: 64,
-                            color: theme.colorScheme.onSurfaceVariant
-                                .withValues(alpha: 0.5)),
-                        const SizedBox(height: 16),
-                        Text(
-                          'No PDF selected yet.\nTap below to choose a file.',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant
-                                .withValues(alpha: 0.7),
-                          ),
-                        ),
-                      ],
-                    ),
+                ? const ArcEmptyState(
+                    icon: ArcIcons.grid,
+                    title: 'No PDF selected',
+                    subtitle: 'Choose a PDF to organize its pages.',
                   )
                 : _document == null
                     ? const Center(child: CircularProgressIndicator())

@@ -92,7 +92,6 @@ class ToolsScreen extends ConsumerWidget {
                     ),
                     ToolCard(
                       title: 'Edit metadata',
-                      horizontal: true,
                       subtitle: 'Edit or remove document properties',
                       icon: ArcIcons.info,
                       onTap: () {

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../shared/widgets/arc_content_width.dart';
 import '../onboarding/onboarding_controller.dart';
 import '../onboarding/onboarding_screen.dart';
 import '../pdf/favorites/favorites_screen.dart';
@@ -36,10 +37,14 @@ class AppShell extends ConsumerWidget {
               bottom: media.padding.bottom,
             ),
           ),
-          child: Stack(
-            children: [
-              _screenForIndex(nav.index),
-            ],
+          child: ArcContentWidth(
+            maxWidth: switch (nav.index) {
+              3 => 1200,
+              4 => 760,
+              1 || 2 => 840,
+              _ => media.textScaler.scale(16) > 20 ? 840 : 1120,
+            },
+            child: _screenForIndex(nav.index),
           ),
         );
       }),

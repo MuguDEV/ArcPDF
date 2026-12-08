@@ -14,6 +14,7 @@ import '../../../shared/theme/arc_icons.dart';
 import '../conversion_service.dart';
 import '../tools_service.dart';
 import '../utils/page_selection.dart';
+import '../widgets/tool_scaffold.dart';
 import '../widgets/in_app_pdf_selector.dart';
 
 class ConversionPage extends StatefulWidget {
@@ -327,7 +328,7 @@ class _ConversionPageState extends State<ConversionPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return ToolScaffold(
       appBar: AppBar(title: Text(_tool.title)),
       body: SafeArea(
         child: ListView(

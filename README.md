@@ -267,8 +267,13 @@ or use the GitHub release page.
 - Material 3 behavior with ArcPDF's restrained monochrome design language.
 - Shared `ArcTheme`, `ArcTypography`, and `ArcIcons` systems.
 - Five stable destinations: Home, Favorites, Recent, Tools, and Settings.
-- Adaptive layouts for narrow phones, large text, landscape, tablets, RTL, light
-  and dark themes, high contrast, reduced motion, and low-power mode.
+- The library uses two columns when the window and text size allow it.
+  The tools grid reflows as the window changes, and tool forms and settings
+  stay centered on wide displays.
+- A shorter navigation dock frees space in landscape. The reader keeps the
+  document viewport wide and centers its controls on tablets.
+- Layouts respect enlarged text, RTL, light and dark themes, high contrast,
+  reduced motion, and low-power mode.
 - Keyboard focus, semantic labels, tooltips, minimum touch targets, and scrollable
   dialogs/sheets where content can grow.
 - Performance presets control reader cache, preload extent, thumbnails, effects,

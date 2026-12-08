@@ -11,6 +11,7 @@ import '../pdf_page_tools.dart';
 import '../pdf_review_tools.dart';
 import '../utils/run_tool_action.dart';
 import '../utils/tools_directory_util.dart';
+import '../widgets/tool_scaffold.dart';
 import '../widgets/in_app_pdf_selector.dart';
 
 enum AdvancedPdfTool {
@@ -465,7 +466,7 @@ class _AdvancedPdfToolPageState extends State<AdvancedPdfToolPage> {
     ];
     final blanks = _blankPages ?? const <int>[];
     final attachments = _attachments ?? const <PdfAttachmentEntry>[];
-    return Scaffold(
+    return ToolScaffold(
       appBar: AppBar(title: Text(tool.title)),
       body: SafeArea(
         child: Column(

@@ -8,6 +8,7 @@ import '../job_queue.dart';
 import '../pdf_page_tools.dart';
 import '../utils/run_tool_action.dart';
 import '../utils/tools_directory_util.dart';
+import '../widgets/tool_scaffold.dart';
 import '../widgets/in_app_pdf_selector.dart';
 
 enum PageUtility {
@@ -166,7 +167,7 @@ class _PdfPageUtilityPageState extends State<PdfPageUtilityPage> {
   @override
   Widget build(BuildContext context) {
     final tool = widget.tool;
-    return Scaffold(
+    return ToolScaffold(
       appBar: AppBar(title: Text(tool.title)),
       body: SafeArea(
         child: ListView(

@@ -660,13 +660,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-                      child: Row(
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        runSpacing: 4,
                         children: [
-                          Expanded(
-                              child: Text(
+                          Text(
                             query.isNotEmpty ? 'Search results' : 'Documents',
                             style: theme.textTheme.titleMedium,
-                          )),
+                          ),
                           Text(
                             '${items.length} ${items.length == 1 ? 'file' : 'files'}',
                             style: theme.textTheme.bodySmall?.copyWith(
@@ -757,49 +760,58 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       ),
                     )
                   else
-                    SliverPadding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      sliver: SliverList.builder(
-                        findChildIndexCallback: rowIndex,
-                        itemBuilder: (context, index) {
-                          if (pinned.isNotEmpty && index == 0) {
+                    SliverLayoutBuilder(builder: (context, constraints) {
+                      if (constraints.crossAxisExtent >= 760 &&
+                          MediaQuery.textScalerOf(context).scale(16) <= 20) {
+                        return _buildWideLibrary(pinned, ordered, theme);
+                      }
+                      return SliverPadding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        sliver: SliverList.builder(
+                          findChildIndexCallback: rowIndex,
+                          itemBuilder: (context, index) {
+                            if (pinned.isNotEmpty && index == 0) {
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Text('Pinned',
+                                    style: theme.textTheme.titleMedium),
+                              );
+                            }
+                            if (showOtherHeading &&
+                                index == pinned.length + 1) {
+                              return Padding(
+                                padding:
+                                    const EdgeInsets.only(top: 8, bottom: 8),
+                                child: Text('Other PDFs',
+                                    style: theme.textTheme.titleMedium),
+                              );
+                            }
+                            final itemIndex = index -
+                                (pinned.isEmpty ? 0 : 1) -
+                                (showOtherHeading && index > pinned.length + 1
+                                    ? 1
+                                    : 0);
+                            final item = ordered[itemIndex];
                             return Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Text('Pinned',
-                                  style: theme.textTheme.titleMedium),
+                              key: ValueKey(item.path),
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _buildListItem(
+                                  context, ref, item, itemIndex,
+                                  key: ValueKey('list_${item.path}')),
                             );
-                          }
-                          if (showOtherHeading && index == pinned.length + 1) {
-                            return Padding(
-                              padding: const EdgeInsets.only(top: 8, bottom: 8),
-                              child: Text('Other PDFs',
-                                  style: theme.textTheme.titleMedium),
-                            );
-                          }
-                          final itemIndex = index -
-                              (pinned.isEmpty ? 0 : 1) -
-                              (showOtherHeading && index > pinned.length + 1
-                                  ? 1
-                                  : 0);
-                          final item = ordered[itemIndex];
-                          return Padding(
-                            key: ValueKey(item.path),
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: _buildListItem(context, ref, item, itemIndex,
-                                key: ValueKey('list_${item.path}')),
-                          );
-                        },
-                        itemCount: ordered.length +
-                            (pinned.isEmpty ? 0 : 1) +
-                            (showOtherHeading ? 1 : 0),
-                      ),
-                    ),
+                          },
+                          itemCount: ordered.length +
+                              (pinned.isEmpty ? 0 : 1) +
+                              (showOtherHeading ? 1 : 0),
+                        ),
+                      );
+                    }),
 
                   SliverSafeArea(
                     minimum: EdgeInsets.only(
                       bottom: _isSelectionMode
                           ? 24
-                          : 88 + MediaQuery.paddingOf(context).bottom,
+                          : 72 + MediaQuery.paddingOf(context).bottom,
                     ),
                     sliver: const SliverToBoxAdapter(child: SizedBox.shrink()),
                   ),
@@ -816,6 +828,61 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         if (!didPop && _isSelectionMode && !_bulkBusy) _clearSelection();
       },
       child: scaffold,
+    );
+  }
+
+  Widget _buildWideLibrary(
+      List<PdfFileItem> pinned, List<PdfFileItem> ordered, ThemeData theme) {
+    final rows = <({String? heading, int start, int end})>[
+      if (pinned.isNotEmpty) (heading: 'Pinned', start: 0, end: 0),
+      for (var index = 0; index < pinned.length; index += 2)
+        (heading: null, start: index, end: (index + 2).clamp(0, pinned.length)),
+      if (pinned.isNotEmpty && pinned.length < ordered.length)
+        (heading: 'Other PDFs', start: 0, end: 0),
+      for (var index = pinned.length; index < ordered.length; index += 2)
+        (
+          heading: null,
+          start: index,
+          end: (index + 2).clamp(0, ordered.length)
+        ),
+    ];
+    return SliverPadding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      sliver: SliverList.builder(
+        itemCount: rows.length,
+        itemBuilder: (context, index) {
+          final row = rows[index];
+          if (row.heading case final heading?) {
+            return Padding(
+              padding: EdgeInsets.only(top: index == 0 ? 0 : 8, bottom: 8),
+              child: Text(heading, style: theme.textTheme.titleMedium),
+            );
+          }
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var column = 0; column < 2; column++) ...[
+                  if (column > 0) const SizedBox(width: 12),
+                  Expanded(
+                    child: row.start + column < row.end
+                        ? _buildListItem(
+                            context,
+                            ref,
+                            ordered[row.start + column],
+                            row.start + column,
+                            key: ValueKey(
+                                'list_${ordered[row.start + column].path}'),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 

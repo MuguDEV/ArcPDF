@@ -30,14 +30,23 @@ class ArcNavBar extends ConsumerWidget {
         : Duration(milliseconds: (200 * settings.animationSpeed).round());
     const itemRadius = BorderRadius.all(Radius.circular(16));
     const dockRadius = BorderRadius.all(Radius.circular(28));
+    final media = MediaQuery.of(context);
+    final availableWidth = media.size.width - media.padding.horizontal;
+    final shortDock = media.size.height <= 480 &&
+        availableWidth >= 600 &&
+        media.textScaler.scale(16) <= 23;
     return SafeArea(
       top: false,
-      minimum: const EdgeInsets.fromLTRB(22, 6, 22, 12),
+      minimum: shortDock
+          ? const EdgeInsets.fromLTRB(16, 2, 16, 4)
+          : const EdgeInsets.fromLTRB(22, 6, 22, 12),
       child: Align(
         alignment: Alignment.bottomCenter,
         heightFactor: 1,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
+          constraints: BoxConstraints(
+            maxWidth: shortDock ? 640 : (availableWidth >= 840 ? 480 : 420),
+          ),
           child: Material(
             key: const ValueKey('floating-navigation-dock'),
             // Keep the region around the dock completely transparent while a
@@ -57,6 +66,7 @@ class ArcNavBar extends ConsumerWidget {
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
               child: LayoutBuilder(builder: (context, constraints) {
                 final itemWidth = constraints.maxWidth / _labels.length;
+                final indicatorWidth = shortDock ? itemWidth - 4 : 46.0;
                 var labelHeight = 0.0;
                 for (final label in _labels) {
                   final painter = TextPainter(
@@ -75,15 +85,16 @@ class ArcNavBar extends ConsumerWidget {
                         ? _labels.length - 1 - selectedIndex
                         : selectedIndex;
                 return SizedBox(
-                  height: 42 + labelHeight,
+                  height: shortDock ? 48 : 42 + labelHeight,
                   child: Stack(children: [
                     AnimatedPositioned(
                         duration: duration,
                         curve: Curves.easeOutCubic,
-                        left: itemWidth * visualIndex + (itemWidth - 46) / 2,
-                        top: 0,
-                        width: 46,
-                        height: 40,
+                        left: itemWidth * visualIndex +
+                            (itemWidth - indicatorWidth) / 2,
+                        top: shortDock ? 2 : 0,
+                        width: indicatorWidth,
+                        height: shortDock ? 44 : 40,
                         child: DecoratedBox(
                             decoration: BoxDecoration(
                                 color: colors.onSurface.withValues(alpha: 0.12),
@@ -99,6 +110,17 @@ class ArcNavBar extends ConsumerWidget {
                               .setIndex(index);
                         }
                       }
+
+                      final foreground =
+                          selected ? colors.onSurface : colors.onSurfaceVariant;
+                      final icon =
+                          Icon(_icons[index], size: 22, color: foreground);
+                      final label = Text(
+                        _labels[index],
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.labelSmall
+                            ?.copyWith(color: foreground),
+                      );
 
                       return Expanded(
                           child: Semantics(
@@ -118,32 +140,28 @@ class ArcNavBar extends ConsumerWidget {
                               excludeFromSemantics: true,
                               onTap: activate,
                               child: ExcludeSemantics(
-                                  child: Column(children: [
-                                SizedBox(
-                                    height: 40,
-                                    child: Center(
-                                        child: Icon(_icons[index],
-                                            size: 22,
-                                            color: selected
-                                                ? colors.onSurface
-                                                : colors.onSurfaceVariant))),
-                                const SizedBox(height: 2),
-                                Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 2),
-                                    child: Text(_labels[index],
-                                        textAlign: TextAlign.center,
-                                        style: theme.textTheme.labelSmall
-                                            ?.copyWith(
-                                                // The accent indicator only
-                                                // sits behind the icon. Keep
-                                                // the label legible against
-                                                // the transparent dock/body.
-                                                color: selected
-                                                    ? colors.onSurface
-                                                    : colors
-                                                        .onSurfaceVariant))),
-                              ])),
+                                child: shortDock
+                                    ? Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          icon,
+                                          const SizedBox(width: 4),
+                                          Flexible(child: label),
+                                        ],
+                                      )
+                                    : Column(children: [
+                                        SizedBox(
+                                            height: 40,
+                                            child: Center(child: icon)),
+                                        const SizedBox(height: 2),
+                                        Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 2),
+                                          child: label,
+                                        ),
+                                      ]),
+                              ),
                             ),
                           ),
                         ),
