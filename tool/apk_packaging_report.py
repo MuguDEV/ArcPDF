@@ -12,7 +12,8 @@ stored size, uncompressed size, ZIP method, ratio and ELF PT_LOAD p_align.
 Also runs apksigner verify and zipalign -c -P 16 when the Android SDK is
 available (ANDROID_HOME or ANDROID_SDK_ROOT). Read only: never modifies APKs.
 """
-import glob, os, re, subprocess, sys, tempfile, zipfile
+from collections import defaultdict
+import glob, hashlib, os, re, subprocess, sys, tempfile, zipfile
 
 METHODS = {0: "stored", 8: "deflate"}
 
@@ -62,6 +63,8 @@ def categorize(name):
         return "native libs"
     if re.match(r"classes\d*\.dex$", name):
         return "dex"
+    if name.startswith("assets/") and name.lower().endswith((".ttf", ".otf", ".woff", ".woff2")):
+        return "fonts"
     if name.startswith("assets/"):
         return "assets"
     if name.startswith("res/") or name == "resources.arsc":
@@ -71,12 +74,42 @@ def categorize(name):
     return "other"
 
 
+def duplicate_entries(archive, infos):
+    candidates = defaultdict(list)
+    for info in infos:
+        if info.file_size < 4096:
+            continue
+        category = categorize(info.filename)
+        native_abi = info.filename.split("/")[1] if category == "native libs" else ""
+        candidates[(native_abi, info.file_size, info.CRC)].append(info)
+
+    matches = []
+    for group in candidates.values():
+        if len(group) < 2:
+            continue
+        by_digest = defaultdict(list)
+        for info in group:
+            with archive.open(info) as entry:
+                digest = hashlib.file_digest(entry, "sha256").digest()
+            by_digest[digest].append(info)
+        matches.extend(group for group in by_digest.values() if len(group) > 1)
+    return matches
+
+
+
 def report(apk):
     lines = []
     size = os.path.getsize(apk)
     lines.append(f"## {os.path.basename(apk)}\n")
-    lines.append(f"- Path: `{apk}`")
-    lines.append(f"- Total bytes: {size:,}")
+    lines.append(f"- APK bytes: {size:,}")
+    aapt = sdk_tool("aapt")
+    if aapt:
+        rc, output = run([aapt, "dump", "badging", apk])
+        if not rc:
+            lines.extend(
+                f"- `{line}`" for line in output.splitlines()
+                if line.startswith(("package:", "native-code:"))
+            )
     with zipfile.ZipFile(apk) as z:
         infos = z.infolist()
         cats = {}
@@ -88,11 +121,24 @@ def report(apk):
         entries_total = sum(i.compress_size for i in infos)
         lines.append(f"- Entry data bytes (stored sizes): {entries_total:,}")
         lines.append(f"- Packaging overhead (file minus entry data: headers, directory, signing block, padding): {size - entries_total:,}\n")
+        lines.append("- Uncompressed entry totals show the APK contents before ZIP compression. "
+                     "Android storage use also depends on extraction and runtime data.\n")
         lines.append("| Category | Entries | Stored | Uncompressed |")
         lines.append("| --- | ---: | ---: | ---: |")
         for k in sorted(cats):
             n, s, u = cats[k]
             lines.append(f"| {k} | {n} | {s:,} | {u:,} |")
+        lines.append("\n**Largest assets and fonts**\n")
+        assets = [i for i in infos if categorize(i.filename) in ("assets", "fonts")]
+        for entry in sorted(assets, key=lambda i: i.compress_size, reverse=True)[:8]:
+            lines.append(f"- `{entry.filename}` ({entry.compress_size:,} bytes in APK)")
+        lines.append("\n**Byte-identical entries of at least 4 KiB**\n")
+        duplicates = duplicate_entries(z, infos)
+        for group in duplicates:
+            paths = ", ".join(f"`{entry.filename}`" for entry in group)
+            lines.append(f"- {paths} ({group[0].file_size:,} bytes each before ZIP compression)")
+        if not duplicates:
+            lines.append("- None found within the same ABI or among non-native entries.")
         lines.append("")
         lines.append("| Library | Stored | Uncompressed | Method | Ratio | ELF PT_LOAD p_align | Data offset mod 16384 |")
         lines.append("| --- | ---: | ---: | --- | ---: | --- | ---: |")

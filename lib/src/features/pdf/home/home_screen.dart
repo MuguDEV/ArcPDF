@@ -199,6 +199,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         ? items
         : [...pinned, ...items.where((item) => !pins.contains(item.path))];
     final showOtherHeading = pinned.isNotEmpty && pinned.length < items.length;
+    final pinnedHeadingCount = pinned.isEmpty ? 0 : 1;
+    final folderRows = filter == PdfFilter.folders
+        ? [
+            for (final folder in ctrl.groupedByFolder().entries) ...[
+              (heading: folder.key, item: null, index: 0),
+              for (final entry in folder.value.asMap().entries)
+                (heading: null, item: entry.value, index: entry.key),
+            ],
+          ]
+        : null;
+    final rowIndices = <String, int>{
+      if (folderRows != null)
+        for (var index = 0; index < folderRows.length; index++)
+          if (folderRows[index].item case final item?)
+            item.path: index
+          else
+            for (var index = 0; index < ordered.length; index++)
+              ordered[index].path: index +
+                  pinnedHeadingCount +
+                  (showOtherHeading && index >= pinned.length ? 1 : 0),
+    };
+    int? rowIndex(Key key) =>
+        key is ValueKey<String> ? rowIndices[key.value] : null;
     final theme = Theme.of(context);
     final settings = ref.watch(settingsControllerProvider);
 
@@ -705,49 +728,39 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         animated: !reduceMotion,
                       ),
                     )
-                  else if (filter == PdfFilter.folders)
+                  else if (folderRows != null)
                     SliverPadding(
                       padding: const EdgeInsets.symmetric(horizontal: 16),
-                      sliver: SliverList(
-                        delegate: SliverChildListDelegate([
-                          ...ctrl.groupedByFolder().entries.map((e) {
-                            final folderName = e.key;
-                            final folderItems = e.value;
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      vertical: 16.0),
-                                  child: Text(
-                                    folderName,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleLarge
-                                        ?.copyWith(fontWeight: FontWeight.bold),
-                                  ),
-                                ),
-                                ...folderItems.asMap().entries.map((entry) {
-                                  final index = entry.key;
-                                  final item = entry.value;
-                                  return Padding(
-                                    padding:
-                                        const EdgeInsets.only(bottom: 10.0),
-                                    child: _buildListItem(
-                                        context, ref, item, index,
-                                        key: ValueKey('list_${item.path}')),
-                                  );
-                                }),
-                              ],
+                      sliver: SliverList.builder(
+                        itemCount: folderRows.length,
+                        findChildIndexCallback: rowIndex,
+                        itemBuilder: (context, index) {
+                          final row = folderRows[index];
+                          final item = row.item;
+                          if (item == null) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              child: Text(
+                                row.heading!,
+                                style: theme.textTheme.titleLarge
+                                    ?.copyWith(fontWeight: FontWeight.bold),
+                              ),
                             );
-                          })
-                        ]),
+                          }
+                          return Padding(
+                            key: ValueKey(item.path),
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _buildListItem(context, ref, item, row.index,
+                                key: ValueKey('list_${item.path}')),
+                          );
+                        },
                       ),
                     )
                   else
                     SliverPadding(
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       sliver: SliverList.builder(
+                        findChildIndexCallback: rowIndex,
                         itemBuilder: (context, index) {
                           if (pinned.isNotEmpty && index == 0) {
                             return Padding(

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:image/image.dart' as img;
@@ -544,7 +543,7 @@ class ToolsService {
           start < document.pages.length;
           start += boundedThreads) {
         final batch = <({
-          Uint8List pixels,
+          TransferableTypedData pixels,
           int width,
           int height,
           double originalWidth,
@@ -558,6 +557,7 @@ class ToolsService {
         }
         if (checkCancelled != null) await checkCancelled();
         for (var index = start; index < end; index++) {
+          await checkCancelled?.call();
           final page = document.pages[index];
           final scale = [1.0, 1200 / page.width, 1600 / page.height]
               .reduce((a, b) => a < b ? a : b);
@@ -567,11 +567,11 @@ class ToolsService {
                   fullHeight: page.height * scale)
               .timeout(const Duration(seconds: 45));
           if (image == null) throw StateError('Page rendering failed');
-          late Uint8List pixels;
+          late TransferableTypedData pixels;
           final width = image.width;
           final height = image.height;
           try {
-            pixels = Uint8List.fromList(image.pixels);
+            pixels = TransferableTypedData.fromList([image.pixels]);
           } finally {
             image.dispose();
           }
@@ -583,9 +583,10 @@ class ToolsService {
             originalHeight: page.height
           ));
         }
+        await checkCancelled?.call();
         pages.addAll(await Future.wait(batch.asMap().entries.map((entry) async {
           final page = entry.value;
-          final pixels = TransferableTypedData.fromList([page.pixels]);
+          final pixels = page.pixels;
           final bytes = await Isolate.run(() => img.encodeJpg(
               img.Image.fromBytes(
                   width: page.width,
@@ -610,7 +611,8 @@ class ToolsService {
               : 'Compressed $end of ${document.pages.length} pages',
         ));
       }
-      return await Isolate.run(() async {
+      await checkCancelled?.call();
+      final saved = await Isolate.run(() async {
         final output = syncfusion.PdfDocument();
         try {
           output.compressionLevel = syncfusion.PdfCompressionLevel.best;
@@ -624,6 +626,14 @@ class ToolsService {
           output.dispose();
         }
       });
+      try {
+        await checkCancelled?.call();
+        return saved;
+      } on JobCancelledException {
+        final file = File(saved);
+        if (await file.exists()) await file.delete();
+        rethrow;
+      }
     } on JobCancelledException {
       rethrow;
     } on NativeJobCancelledException {
@@ -689,26 +699,26 @@ class ToolsService {
             .render(fullWidth: targetWidth, fullHeight: targetHeight)
             .timeout(const Duration(seconds: 45));
         if (image == null) throw StateError('Page rendering failed');
-        late Uint8List pixels;
+        late TransferableTypedData pixels;
         final width = image.width;
         final height = image.height;
         try {
-          pixels = Uint8List.fromList(image.pixels);
+          pixels = TransferableTypedData.fromList([image.pixels]);
         } finally {
           image.dispose();
         }
         final extension = format == PdfImageFormat.png ? 'png' : 'jpg';
         final outputPath =
             p.join(output.path, 'page_${pages[index]}.$extension');
-        // Pipeline one background JPEG encode with the next native page render.
+        // Pipeline one background encode with the next native page render.
         // This keeps memory bounded to two pages while avoiding idle CPU time.
         await pendingEncode;
-        final transferable = TransferableTypedData.fromList([pixels]);
+        await checkCancelled?.call();
         pendingEncode = Isolate.run(() async {
           final bitmap = img.Image.fromBytes(
               width: width,
               height: height,
-              bytes: transferable.materialize(),
+              bytes: pixels.materialize(),
               numChannels: 4,
               order: img.ChannelOrder.bgra);
           final encoded = format == PdfImageFormat.png
@@ -716,8 +726,12 @@ class ToolsService {
               : img.encodeJpg(bitmap, quality: quality);
           await File(outputPath).writeAsBytes(encoded, flush: false);
         });
+        // Observe an encoder error even while the next page is still rendering.
+        // Awaiting the original future below still propagates the failure.
+        unawaited(pendingEncode.then<void>((_) {}, onError: (Object _) {}));
       }
       await pendingEncode;
+      await checkCancelled?.call();
       onProgress
           ?.call(const JobProgress(percentage: 1, stage: 'Images extracted'));
       return output.path;

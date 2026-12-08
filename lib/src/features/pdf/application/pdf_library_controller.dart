@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
@@ -230,11 +231,22 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
       if (generation == _refreshGeneration) _activeRefresh = null;
       await _mutate(() async {
         if (!mounted || generation != _refreshGeneration) return;
+        final previousByPath = {
+          for (final item in state.items) item.path: item
+        };
+        final scanned = [
+          for (final item in result.files)
+            if (previousByPath[item.path] case final previous?)
+              previous.sameScannedValues(item) ? previous : item
+            else
+              item,
+        ];
+        final items = listEquals(state.items, scanned) ? state.items : scanned;
         // The validated library is usable before optional auto-tag persistence.
         // A slow or failed metadata write must not hold the PDF list hostage.
         state = state.copyWith(
           loading: false,
-          items: result.files,
+          items: items,
           duplicateGroups: result.duplicateGroups,
           permissionStatus: result.permissionStatus,
         );
@@ -249,7 +261,7 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
           'cv': 'Resume',
           'statement': 'Statement',
         };
-        for (final file in result.files) {
+        for (final file in items) {
           final fileTags = List<String>.from(currentTags[file.path] ?? []);
           final lowerName = file.name.toLowerCase();
           for (final entry in heuristics.entries) {

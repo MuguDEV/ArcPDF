@@ -35,6 +35,15 @@ class _Paths extends PathProviderPlatform {
   Future<String?> getApplicationSupportPath() async => root;
 }
 
+class _CancellationToken extends Fake
+    implements PdfPageRenderCancellationToken {
+  @override
+  bool isCanceled = false;
+
+  @override
+  void cancel() => isCanceled = true;
+}
+
 class _Backend extends Fake implements PdfrxEntryFunctions {
   final calls = <String>[];
   late Future<PdfDocument> Function(String) open;
@@ -103,8 +112,13 @@ void main() {
     final width = lowPower ? 150.0 : 180.0;
     when(() => page.width).thenReturn(600);
     when(() => page.height).thenReturn(900);
-    when(() => page.render(fullWidth: width, fullHeight: width * 1.5))
-        .thenAnswer((_) async => pixels);
+    final token = _CancellationToken();
+    when(() => page.createCancellationToken()).thenReturn(token);
+    when(() => page.render(
+        fullWidth: width,
+        fullHeight: width * 1.5,
+        cancellationToken: token,
+        priority: PdfPageRenderPriority.low)).thenAnswer((_) async => pixels);
     when(() => pixels.width).thenReturn(2);
     when(() => pixels.height).thenReturn(3);
     when(() => pixels.pixels)
@@ -171,6 +185,32 @@ void main() {
       expect(active, 0);
     });
 
+    test('cancelled queued thumbnail does not open its PDF', () async {
+      final paths = List.generate(5, (i) => '$source.$i');
+      for (final path in paths) {
+        await File(path).writeAsString('pdf');
+      }
+      final gate = Completer<void>();
+      backend.open = (_) async {
+        await gate.future;
+        return document();
+      };
+      final requests = paths
+          .map((path) => PdfThumbnailCache.requestThumbnail(path,
+              lowPowerMode: false, cacheVersion: ''))
+          .toList();
+      await _until(() => backend.calls.length == 4);
+      final shared = PdfThumbnailCache.requestThumbnail(paths.last,
+          lowPowerMode: false, cacheVersion: '');
+      requests.last.cancel();
+      shared.cancel();
+      expect(await shared.image, isNull);
+      gate.complete();
+      expect(await Future.wait(requests.map((request) => request.image)),
+          everyElement(isNull));
+      expect(backend.calls, unorderedEquals(paths.take(4)));
+    });
+
     for (final lowPower in [false, true]) {
       test('renders a bounded image once (low power: $lowPower)', () async {
         await File(source).writeAsString('pdf');
@@ -185,8 +225,12 @@ void main() {
         expect(identical(second, image), isFalse);
         expect(backend.calls.length, 1);
         final width = lowPower ? 150.0 : 180.0;
-        verify(() => page.render(fullWidth: width, fullHeight: width * 1.5))
-            .called(1);
+        final token = page.createCancellationToken();
+        verify(() => page.render(
+            fullWidth: width,
+            fullHeight: width * 1.5,
+            cancellationToken: token,
+            priority: PdfPageRenderPriority.low)).called(1);
         verify(() => pixels.dispose()).called(1);
         verify(() => doc.dispose()).called(1);
         await _until(
@@ -199,7 +243,12 @@ void main() {
     test('cleans up the document after render failure', () async {
       await File(source).writeAsString('pdf');
       final (doc, page, _) = renderable();
-      when(() => page.render(fullWidth: 180, fullHeight: 270))
+      final token = page.createCancellationToken();
+      when(() => page.render(
+              fullWidth: 180,
+              fullHeight: 270,
+              cancellationToken: token,
+              priority: PdfPageRenderPriority.low))
           .thenAnswer((_) async => throw StateError('render failed'));
       backend.open = (_) async => doc;
       expect(await PdfThumbnailCache.getThumbnail(source), isNull);

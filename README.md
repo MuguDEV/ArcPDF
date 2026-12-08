@@ -383,7 +383,8 @@ Local release APKs use the Android debug key by default. To use your own key,
 set `ARCPDF_KEYSTORE_PATH`, `ARCPDF_STORE_PASSWORD`, `ARCPDF_KEY_ALIAS` and
 `ARCPDF_KEY_PASSWORD` in the build environment. The release workflow also
 produces a signed Android App Bundle for Play distribution. See the
-[Android build and cache documentation](docs/optimization/PHASE_02_5_BUILD_SPEED.md).
+[Android build and cache documentation](docs/optimization/PHASE_02_5_BUILD_SPEED.md). See also the
+[reader, library, and APK performance guide](docs/optimization/READER_LIBRARY_PERFORMANCE.md).
 
 ## Testing and performance
 

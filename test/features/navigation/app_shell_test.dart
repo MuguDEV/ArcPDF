@@ -167,10 +167,8 @@ void main() {
         }
       });
       await tester.runAsync(() async {
-        final lucide = await rootBundle
-            .load('packages/lucide_icons_flutter/assets/lucide.ttf');
-        await (FontLoader('packages/lucide_icons_flutter/Lucide')
-              ..addFont(SynchronousFuture(lucide)))
+        final lucide = await rootBundle.load('assets/fonts/lucide.ttf');
+        await (FontLoader('ArcLucide')..addFont(SynchronousFuture(lucide)))
             .load();
       });
       final container =

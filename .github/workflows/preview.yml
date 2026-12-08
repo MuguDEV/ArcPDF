@@ -48,6 +48,7 @@ jobs:
           java-version: '17'
 
       - name: Install Flutter
+        id: flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.9'
@@ -55,6 +56,7 @@ jobs:
           cache: true
 
       - name: Cache PDFium native assets
+        id: pdfium
         uses: actions/cache@v4
         with:
           path: .dart_tool/hooks_runner/shared/pdfium_dart/build/chromium_*/android-*/libpdfium.so
@@ -63,7 +65,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/Main' }}
+          cache-read-only: false
 
       # ARM64 previews install only aarch64-linux-android.
       - name: Install Rust
@@ -73,6 +75,7 @@ jobs:
           targets: ${{ inputs.abi == 'all' && 'aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android' || 'aarch64-linux-android' }}
 
       - name: Cache Rust (ARM64)
+        id: rust_arm64
         if: ${{ inputs.abi == 'arm64' || inputs.abi == 'all' }}
         uses: Swatinem/rust-cache@v2
         with:
@@ -80,9 +83,9 @@ jobs:
           shared-key: arcpdf-arm64
           cache-bin: false
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/Main' }}
 
       - name: Cache Rust (ARMv7)
+        id: rust_armv7
         if: ${{ inputs.abi == 'all' }}
         uses: Swatinem/rust-cache@v2
         with:
@@ -90,9 +93,9 @@ jobs:
           shared-key: arcpdf-armv7
           cache-bin: false
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/Main' }}
 
       - name: Cache Rust (x86_64)
+        id: rust_x64
         if: ${{ inputs.abi == 'all' }}
         uses: Swatinem/rust-cache@v2
         with:
@@ -100,7 +103,6 @@ jobs:
           shared-key: arcpdf-x64
           cache-bin: false
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/Main' }}
 
       - name: Set up Android SDK and Gradle workers
         shell: bash
@@ -127,6 +129,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build
+        id: apk_build
         shell: bash
         env:
           ABI: ${{ inputs.abi }}
@@ -140,6 +143,7 @@ jobs:
           else
             tool/build_android.sh preview
           fi
+          echo "seconds=$SECONDS" >> "$GITHUB_OUTPUT"
 
       - name: Collect APKs
         shell: bash
@@ -155,6 +159,36 @@ jobs:
             cp -p "$apks/app-release.apk" out/app-universal-release.apk
           fi
           ls -lh out
+
+      - name: Summarize APK sizes and build caches
+        shell: bash
+        env:
+          SDK_HIT: ${{ steps.flutter.outputs.CACHE-HIT }}
+          PUB_HIT: ${{ steps.flutter.outputs.PUB-CACHE-HIT }}
+          PDFIUM_HIT: ${{ steps.pdfium.outputs.cache-hit }}
+          RUST_ARM64_HIT: ${{ steps.rust_arm64.outputs.cache-hit }}
+          RUST_ARMV7_HIT: ${{ inputs.abi == 'all' && (steps.rust_armv7.outputs.cache-hit || 'false') || 'not requested' }}
+          RUST_X64_HIT: ${{ inputs.abi == 'all' && (steps.rust_x64.outputs.cache-hit || 'false') || 'not requested' }}
+          BUILD_SECONDS: ${{ steps.apk_build.outputs.seconds }}
+        run: |
+          {
+            echo "## Android APK build"
+            echo
+            echo "Single APK assembly wall time: ${BUILD_SECONDS}s"
+            echo
+            echo "| Cache | Exact hit |"
+            echo "| --- | --- |"
+            echo "| Flutter SDK | ${SDK_HIT:-false} |"
+            echo "| Dart pub | ${PUB_HIT:-false} |"
+            echo "| PDFium | ${PDFIUM_HIT:-false} |"
+            echo "| Rust ARM64 | ${RUST_ARM64_HIT:-false} |"
+            echo "| Rust ARMv7 | ${RUST_ARMV7_HIT:-not requested} |"
+            echo "| Rust x86_64 | ${RUST_X64_HIT:-not requested} |"
+            echo
+            echo "Gradle restore and build details are in the setup-gradle summary."
+            echo
+            python3 tool/apk_packaging_report.py out/*.apk
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

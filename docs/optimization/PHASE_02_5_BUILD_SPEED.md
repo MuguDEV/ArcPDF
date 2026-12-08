@@ -36,7 +36,8 @@ values are set, `ARCPDF_ABIS` must cover all selected Flutter targets.
   once before running Flutter with `--no-pub`.
 - **Gradle.** Local and CI builds enable the Gradle build cache, parallel
   execution, and the daemon. `gradle/actions/setup-gradle` restores Gradle
-  state and saves it on `Main`. The configuration cache stays disabled for
+  state. Preview runs can save and restore state scoped to their branch. The
+  release workflow saves on `Main`. The configuration cache stays disabled for
   Flutter plugin compatibility. `tool/ci_gradle_workers.sh` selects a worker
   count from CPU count and RAM and budgets Cargo jobs.
 - **Rust.** `buildRustIndexerArm64`, `buildRustIndexerArmV7`, and

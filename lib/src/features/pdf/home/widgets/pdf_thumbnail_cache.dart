@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:developer';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
@@ -15,11 +16,12 @@ import '../../../../core/utils/logger.dart';
 class PdfThumbnailCache {
   static const _decodeTimeout = Duration(seconds: 12);
   static final _memCache = <(String, bool, String), ui.Image>{};
-  static const int _maxMemCacheSize = 100;
+  static const int _maxMemCacheBytes = 12 * 1024 * 1024;
+  static int _cachedBytes = 0;
   static String? _cacheDir;
 
   static final Queue<_ThumbnailTask> _taskQueue = Queue<_ThumbnailTask>();
-  static final Map<(String, bool, String), Future<ui.Image?>> _inFlight = {};
+  static final Map<(String, bool, String), _ThumbnailTask> _inFlight = {};
   static int _activeTasks = 0;
   static const int _maxConcurrentTasks = 4;
 
@@ -43,41 +45,51 @@ class PdfThumbnailCache {
     return image?.clone();
   }
 
-  static ui.Image? _peekCached(
-      String path, bool lowPowerMode, String cacheVersion) {
-    final key = (path, lowPowerMode, cacheVersion);
-    final image = _memCache.remove(key);
-    if (image != null) _memCache[key] = image;
-    return image;
-  }
+  static int _imageBytes(ui.Image image) => image.width * image.height * 4;
 
-  static void _addToMemCache(
-      String path, bool lowPowerMode, String cacheVersion, ui.Image image) {
-    final key = (path, lowPowerMode, cacheVersion);
+  static void _addToMemCache((String, bool, String) key, ui.Image image) {
     final previous = _memCache.remove(key);
-    if (previous != null && !identical(previous, image)) previous.dispose();
+    if (previous != null) {
+      _cachedBytes -= _imageBytes(previous);
+      previous.dispose();
+    }
     _memCache[key] = image;
-    if (_memCache.length > _maxMemCacheSize) {
-      final evicted = _memCache.remove(_memCache.keys.first);
-      evicted?.dispose();
+    _cachedBytes += _imageBytes(image);
+    while (_cachedBytes > _maxMemCacheBytes) {
+      final evicted = _memCache.remove(_memCache.keys.first)!;
+      _cachedBytes -= _imageBytes(evicted);
+      evicted.dispose();
     }
   }
 
   static Future<ui.Image?> getThumbnail(String pdfPath,
-      {bool lowPowerMode = false, String cacheVersion = ''}) {
-    final cached = _peekCached(pdfPath, lowPowerMode, cacheVersion);
-    if (cached != null) return Future.value(cached.clone());
+          {bool lowPowerMode = false, String cacheVersion = ''}) =>
+      requestThumbnail(pdfPath,
+              lowPowerMode: lowPowerMode, cacheVersion: cacheVersion)
+          .image;
+
+  static PdfThumbnailRequest requestThumbnail(String pdfPath,
+      {required bool lowPowerMode, required String cacheVersion}) {
+    final cached = getCached(pdfPath,
+        lowPowerMode: lowPowerMode, cacheVersion: cacheVersion);
+    if (cached != null) return PdfThumbnailRequest(Future.value(cached), () {});
 
     final key = (pdfPath, lowPowerMode, cacheVersion);
-    final inFlight = _inFlight[key];
-    if (inFlight != null) return inFlight.then((image) => image?.clone());
-
-    final completer = Completer<ui.Image?>();
-    _inFlight[key] = completer.future;
-    _taskQueue
-        .add(_ThumbnailTask(pdfPath, lowPowerMode, cacheVersion, completer));
+    final task = _inFlight.putIfAbsent(key, () {
+      final task = _ThumbnailTask(key);
+      _taskQueue.add(task);
+      return task;
+    });
+    final result = Completer<ui.Image?>();
+    task.requests.add(result);
     _processQueue();
-    return completer.future.then((image) => image?.clone());
+    return PdfThumbnailRequest(result.future, () {
+      if (!task.requests.remove(result)) return;
+      result.complete(null);
+      if (task.requests.isEmpty && _taskQueue.remove(task)) {
+        _inFlight.remove(key);
+      }
+    });
   }
 
   static void _processQueue() {
@@ -88,23 +100,27 @@ class PdfThumbnailCache {
   }
 
   static Future<void> _runTask(_ThumbnailTask task) async {
-    ui.Image? result;
+    final (path, _, _) = task.key;
+    ui.Image? image;
     try {
-      result = await _generateThumbnail(
-          task.pdfPath, task.lowPowerMode, task.cacheVersion);
+      image = await _generateThumbnail(task);
     } catch (e, stackTrace) {
-      final name = task.pdfPath.split(RegExp(r'[/\\]')).last;
+      final name = path.split(RegExp(r'[/\\]')).last;
       AppLogger.error('Failed to generate thumbnail for $name', e, stackTrace);
     } finally {
-      _inFlight.remove((task.pdfPath, task.lowPowerMode, task.cacheVersion));
+      _inFlight.remove(task.key);
       _activeTasks--;
-      task.completer.complete(result);
+      for (final request in task.requests) {
+        request.complete(image?.clone());
+      }
+      task.requests.clear();
+      if (image != null) _addToMemCache(task.key, image);
       _processQueue();
     }
   }
 
-  static Future<ui.Image?> _generateThumbnail(
-      String pdfPath, bool lowPowerMode, String cacheVersion) async {
+  static Future<ui.Image?> _generateThumbnail(_ThumbnailTask task) async {
+    final (pdfPath, lowPowerMode, cacheVersion) = task.key;
     // Missing sources must not resurrect an orphaned disk thumbnail.
     if (!await File(pdfPath).exists()) return null;
 
@@ -114,16 +130,21 @@ class PdfThumbnailCache {
     try {
       file = File('${await _dir}/${_key(pdfPath, cacheVersion)}.png');
       if (await file.exists()) {
-        final codec = await ui
-            .instantiateImageCodec(
-              await file.readAsBytes(),
-              targetWidth: targetWidth,
-              allowUpscaling: false,
-            )
-            .timeout(_decodeTimeout);
+        final buffer =
+            await ui.ImmutableBuffer.fromUint8List(await file.readAsBytes());
+        final codec = await ui.instantiateImageCodecWithSize(
+          buffer,
+          getTargetSize: (width, height) {
+            final scale =
+                math.min(1.0, math.min(targetWidth / width, 320 / height));
+            return ui.TargetImageSize(
+              width: math.max(1, (width * scale).round()),
+              height: math.max(1, (height * scale).round()),
+            );
+          },
+        );
         try {
           final image = (await codec.getNextFrame()).image;
-          _addToMemCache(pdfPath, lowPowerMode, cacheVersion, image);
           return image;
         } finally {
           codec.dispose();
@@ -138,21 +159,39 @@ class PdfThumbnailCache {
     PdfDocument? doc;
     PdfImage? pdfImage;
     try {
-      doc = await PdfDocument.openFile(pdfPath).timeout(_decodeTimeout);
-      if (doc.pages.isEmpty) return null;
+      if (task.requests.isEmpty) return null;
+      final open = PdfDocument.openFile(pdfPath);
+      doc = await open.timeout(_decodeTimeout, onTimeout: () {
+        unawaited(open
+            .then((lateDoc) => lateDoc.dispose())
+            .catchError((Object _) {}));
+        throw TimeoutException('Thumbnail document open timed out');
+      });
+      if (doc.pages.isEmpty || task.requests.isEmpty) return null;
 
       final page = doc.pages.first;
-      final scale = (targetWidth / page.width).clamp(0.0, 2.0);
-      pdfImage = await page
-          .render(
-            fullWidth: page.width * scale,
-            fullHeight: page.height * scale,
-          )
-          .timeout(_decodeTimeout);
+      final scale = [
+        targetWidth / page.width,
+        320 / page.height,
+        2.0,
+      ].reduce((a, b) => a < b ? a : b);
+      if (!scale.isFinite || scale <= 0) return null;
+      final cancel = page.createCancellationToken();
+      final deadline = Timer(_decodeTimeout, cancel.cancel);
+      try {
+        pdfImage = await page.render(
+          fullWidth: page.width * scale,
+          fullHeight: page.height * scale,
+          cancellationToken: cancel,
+          priority: PdfPageRenderPriority.low,
+        );
+      } finally {
+        // Wait for PDFium to unwind before closing the document.
+        deadline.cancel();
+      }
       if (pdfImage == null) return null;
 
       final image = await pdfImage.createImage();
-      _addToMemCache(pdfPath, lowPowerMode, cacheVersion, image);
       if (file != null) {
         final diskImage = image.clone();
         unawaited(_writeThumbnail(file, diskImage));
@@ -186,12 +225,16 @@ class PdfThumbnailCache {
   }
 }
 
-class _ThumbnailTask {
-  final String pdfPath;
-  final bool lowPowerMode;
-  final String cacheVersion;
-  final Completer<ui.Image?> completer;
+class PdfThumbnailRequest {
+  PdfThumbnailRequest(this.image, this.cancel);
 
-  _ThumbnailTask(
-      this.pdfPath, this.lowPowerMode, this.cacheVersion, this.completer);
+  final Future<ui.Image?> image;
+  final VoidCallback cancel;
+}
+
+class _ThumbnailTask {
+  _ThumbnailTask(this.key);
+
+  final (String, bool, String) key;
+  final requests = <Completer<ui.Image?>>{};
 }

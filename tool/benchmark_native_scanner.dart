@@ -10,7 +10,7 @@ Future<void> main(List<String> arguments) async {
     exitCode = 64;
     return;
   }
-  final root = await Directory('/dev/shm').createTemp('arcpdf_benchmark_');
+  final root = await Directory.systemTemp.createTemp('arcpdf_benchmark_');
   try {
     const header = '%PDF-1.7\n';
     for (var group = 0; group < 100; group++) {
@@ -51,7 +51,8 @@ Future<void> main(List<String> arguments) async {
     stdout.writeln(
       'warm: ${warm.result.files.length} files, '
       '${warm.result.duplicateGroups.length} groups, '
-      '${warm.result.stats.cacheHits} cache hits, '
+      '${warm.result.stats.metadataCacheHits} metadata and '
+      '${warm.result.stats.cacheHits} hash cache hits, '
       '${warm.result.stats.elapsedMillis} ms native / ${warm.wallMillis} ms wall',
     );
   } finally {

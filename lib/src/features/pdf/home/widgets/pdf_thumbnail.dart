@@ -26,7 +26,13 @@ class PdfThumbnail extends ConsumerStatefulWidget {
 
 class _PdfThumbnailState extends ConsumerState<PdfThumbnail> {
   (String, String, bool, bool, bool)? _request;
-  Future<ui.Image?>? _thumbnail;
+  PdfThumbnailRequest? _thumbnail;
+
+  @override
+  void dispose() {
+    _thumbnail?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -42,10 +48,11 @@ class _PdfThumbnailState extends ConsumerState<PdfThumbnail> {
       widget.isCorrupted
     );
     if (_request != request) {
+      _thumbnail?.cancel();
       _request = request;
       _thumbnail = widget.isEncrypted || widget.isCorrupted
           ? null
-          : PdfThumbnailCache.getThumbnail(widget.path,
+          : PdfThumbnailCache.requestThumbnail(widget.path,
               lowPowerMode: lowPowerMode, cacheVersion: widget.cacheVersion);
     }
     final reduceMotion =
@@ -66,7 +73,7 @@ class _PdfThumbnailState extends ConsumerState<PdfThumbnail> {
               ? _LockedState(theme: theme)
               : _ThumbnailImage(
                   key: ValueKey(_request),
-                  future: _thumbnail,
+                  future: _thumbnail?.image,
                   reduceMotion: reduceMotion,
                 ),
         ),

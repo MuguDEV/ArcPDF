@@ -92,6 +92,7 @@ class _PeekOverlayState extends State<PeekOverlay>
                                   aspectRatio: 1 / 1.4,
                                   child: PdfThumbnail(
                                     path: widget.item.path,
+                                    cacheVersion: widget.item.thumbnailVersion,
                                     isEncrypted: widget.item.isEncrypted,
                                     isCorrupted: widget.item.isCorrupted,
                                   ),

@@ -77,8 +77,7 @@ class _PdfCustomCardState extends ConsumerState<PdfCustomCard> {
             height: 72,
             child: PdfThumbnail(
                 path: widget.item.path,
-                cacheVersion:
-                    '${widget.item.sizeBytes}-${widget.item.lastModified.microsecondsSinceEpoch}',
+                cacheVersion: widget.item.thumbnailVersion,
                 isEncrypted: widget.item.isEncrypted,
                 isCorrupted: widget.item.isCorrupted),
           ),

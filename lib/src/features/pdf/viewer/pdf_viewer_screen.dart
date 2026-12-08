@@ -49,6 +49,16 @@ import '../../../shared/theme/arc_colors.dart';
 const _readerSpeechChannel = MethodChannel('com.arcpdf.app/reader_speech');
 Object? _readerSpeechHandlerOwner;
 
+final _readerImageBudgetProvider = Provider<PdfImageCacheBudget>((ref) {
+  final cacheSize = settingsControllerProvider.select((s) => s.readerCacheMb);
+  final budget = PdfImageCacheBudget(
+    maximumBytes: ref.read(cacheSize) * 1024 * 1024,
+  );
+  ref.listen(cacheSize, (_, size) => budget.maximumBytes = size * 1024 * 1024);
+  ref.onDispose(budget.dispose);
+  return budget;
+});
+
 class PdfViewerScreen extends ConsumerStatefulWidget {
   const PdfViewerScreen({
     super.key,
@@ -81,6 +91,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
   bool _restoringProgress = false;
   bool _progressWritable = false;
 
+  bool _firstRenderSettled = false;
   bool _documentReady = false;
   bool _loadTimedOut = false;
   bool _routeVisible = true;
@@ -159,6 +170,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     _keepAwake = ref.read(settingsControllerProvider).keepScreenAwake;
     WidgetsBinding.instance.addObserver(this);
     _pdfViewerController.addListener(_onPdfViewerChanged);
+    _pdfViewerController.visibleRenderState.addListener(_onFirstRender);
 
     _startReadingTimer();
     _startLoadWatchdog();
@@ -183,7 +195,14 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     _textSearcher?.removeListener(_onSearcherChanged);
     _textSearcher?.dispose();
     _textSearcher = null;
+    _openStopwatch
+      ..reset()
+      ..start();
+    _pdfViewerController.visibleRenderState
+      ..removeListener(_onFirstRender)
+      ..addListener(_onFirstRender);
     setState(() {
+      _firstRenderSettled = false;
       _viewerKey = GlobalKey();
       _fileExists = File(widget.item.path).exists();
       _documentSurface = null;
@@ -268,6 +287,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     pdfRouteObserver.unsubscribe(this);
     WidgetsBinding.instance.removeObserver(this);
     _pdfViewerController.removeListener(_onPdfViewerChanged);
+    _pdfViewerController.visibleRenderState.removeListener(_onFirstRender);
     _textSearcher?.removeListener(_onSearcherChanged);
     _logReader('close', fields: {'page': _page, 'ready': _documentReady});
     _openStopwatch.stop();
@@ -299,6 +319,29 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
       'documentId': AppLogger.documentId(widget.item.path),
       ...fields,
     }));
+  }
+
+  void _onFirstRender() {
+    final state = _pdfViewerController.visibleRenderState.value;
+    if (!mounted ||
+        _firstRenderSettled ||
+        (state != PdfVisibleRenderState.ready &&
+            state != PdfVisibleRenderState.failed)) {
+      return;
+    }
+    _pdfViewerController.visibleRenderState.removeListener(_onFirstRender);
+    setState(() => _firstRenderSettled = true);
+    if (state == PdfVisibleRenderState.ready) {
+      _logReader('first_viewport_render', fields: {
+        'page': _pdfViewerController.pageNumber,
+        'elapsedMs': _openStopwatch.elapsedMilliseconds,
+      });
+    }
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    if (widget.isActive) ref.read(_readerImageBudgetProvider).clear();
   }
 
   void _onPdfViewerChanged() {
@@ -522,7 +565,9 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _appActive = state == AppLifecycleState.resumed;
+    final active = state == AppLifecycleState.resumed;
+    if (active == _appActive) return;
+    setState(() => _appActive = active);
     if (_appActive) {
       _syncSystemUi();
       _startReadingTimer();
@@ -633,6 +678,32 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     if (query.isEmpty) {
       _textSearcher?.resetTextSearch();
       return;
+    }
+    if (!_pdfViewerController.isReady) return;
+    if (_textSearcher == null) {
+      final searcher = PdfTextSearchSession(
+        _pdfViewerController,
+        contextLength: 64,
+        onNavigateToMatch: (viewer, match) async {
+          final reduced = MediaQuery.disableAnimationsOf(context) ||
+              ref.read(settingsControllerProvider).lowPowerMode;
+          final duration =
+              reduced ? Duration.zero : const Duration(milliseconds: 180);
+          if (viewer.pageNumber != match.pageNumber) {
+            await viewer.goToPage(
+                pageNumber: match.pageNumber, duration: duration);
+          }
+          if (!mounted || !viewer.isReady || !_isSearching) return;
+          final bounds = viewer.calcRectForRectInsidePage(
+              pageNumber: match.pageNumber, rect: match.bounds);
+          if (!viewer.visibleRect.containsRect(bounds)) {
+            await viewer.ensureVisible(bounds,
+                duration: Duration.zero, margin: 24);
+          }
+        },
+      );
+      searcher.addListener(_onSearcherChanged);
+      setState(() => _textSearcher = searcher);
     }
     _textSearcher?.startTextSearch(
       query,
@@ -805,6 +876,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
         ref.watch(settingsControllerProvider.select((s) => s.lowPowerMode));
     final cacheMb =
         ref.watch(settingsControllerProvider.select((s) => s.readerCacheMb));
+    final budget = ref.watch(_readerImageBudgetProvider);
+    final renderVisible = widget.isActive && _appActive;
     final preloadExtent = ref
         .watch(settingsControllerProvider.select((s) => s.readerPreloadExtent));
     final surfaceKey = (
@@ -812,6 +885,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
       reducedMotion,
       lowPowerMode,
       cacheMb,
+      renderVisible,
+      _firstRenderSettled,
       preloadExtent,
       _isHorizontalScroll,
       _layoutMode,
@@ -856,41 +931,16 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                   passwordProvider: () async =>
                       mounted ? _showPasswordPrompt(context) : null,
                   params: PdfViewerParams(
+                    isVisible: renderVisible,
+                    imageCacheBudget: budget,
+                    behaviorControlParams: PdfViewerBehaviorControlParams(
+                      trailingPageLoadingDelay:
+                          const Duration(milliseconds: 250),
+                      partialImageLoadingDelay:
+                          Duration(milliseconds: lowPowerMode ? 150 : 90),
+                    ),
                     onViewerReady: (document, controller) {
                       if (!mounted) return;
-                      // pdfrx 2.6 requires an attached, ready document here.
-                      _textSearcher?.removeListener(_onSearcherChanged);
-                      _textSearcher?.dispose();
-                      final searcher = PdfTextSearchSession(
-                        controller,
-                        contextLength: 64,
-                        onNavigateToMatch: (viewer, match) async {
-                          final reduced =
-                              MediaQuery.disableAnimationsOf(context) ||
-                                  ref
-                                      .read(settingsControllerProvider)
-                                      .lowPowerMode;
-                          final duration = reduced
-                              ? Duration.zero
-                              : const Duration(milliseconds: 180);
-                          if (viewer.pageNumber != match.pageNumber) {
-                            await viewer.goToPage(
-                                pageNumber: match.pageNumber,
-                                duration: duration);
-                          }
-                          if (!mounted || !viewer.isReady || !_isSearching) {
-                            return;
-                          }
-                          final bounds = viewer.calcRectForRectInsidePage(
-                              pageNumber: match.pageNumber, rect: match.bounds);
-                          if (!viewer.visibleRect.containsRect(bounds)) {
-                            await viewer.ensureVisible(bounds,
-                                duration: Duration.zero, margin: 24);
-                          }
-                        },
-                      );
-                      searcher.addListener(_onSearcherChanged);
-                      _textSearcher = searcher;
                       _loadWatchdog?.cancel();
                       setState(() {
                         _documentReady = true;
@@ -931,9 +981,13 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                             zoomFriction: 20,
                           ),
                     horizontalCacheExtent:
-                        _isHorizontalScroll ? preloadExtent : 0.25,
+                        _firstRenderSettled && _isHorizontalScroll
+                            ? preloadExtent
+                            : 0,
                     verticalCacheExtent:
-                        _isHorizontalScroll ? 0.25 : preloadExtent,
+                        _firstRenderSettled && !_isHorizontalScroll
+                            ? preloadExtent
+                            : 0,
                     maxImageBytesCachedOnMemory: cacheMb * 1024 * 1024,
                     onePassRenderingSizeThreshold: lowPowerMode ? 1200 : 1600,
                     margin: 4.0,
@@ -944,7 +998,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                         : PdfPageAnchor.top,
                     buildContextMenu: _buildSelectionContextMenu,
                     textSelectionParams: PdfTextSelectionParams(
-                      enabled: !_drawingMode,
+                      enabled: _firstRenderSettled && !_drawingMode,
                       enableSelectionHandles: true,
                       showContextMenuAutomatically: true,
                       // pdfrx's default triangular handles are very subtle on

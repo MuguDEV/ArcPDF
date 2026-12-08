@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::raw::{c_char, c_int, c_ulong, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -123,6 +123,11 @@ struct PdfEntry {
     modified_millis: i64,
     location_label: String,
     is_encrypted: bool,
+    content_revision: Option<String>,
+    #[serde(skip)]
+    fingerprint: Option<FileFingerprint>,
+    #[serde(skip)]
+    reused_metadata: bool,
 }
 
 #[derive(Serialize)]
@@ -141,6 +146,7 @@ struct ScanStats {
     files_considered: usize,
     files_hashed: usize,
     cache_hits: usize,
+    metadata_cache_hits: usize,
     workers: usize,
 }
 
@@ -155,9 +161,40 @@ struct ScanResponse {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CacheEntry {
-    size_bytes: u64,
-    modified_millis: i64,
-    digest: String,
+    fingerprint: FileFingerprint,
+    is_encrypted: bool,
+    digest: Option<String>,
+}
+
+/// Include inode and nanosecond change time so a replacement or same-size edit
+/// with a restored modification time still has to be read again.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct FileFingerprint {
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+fn file_fingerprint(metadata: &fs::Metadata) -> Option<FileFingerprint> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // Some virtual filesystems don't expose a usable inode or change time.
+        (metadata.ino() != 0 && metadata.ctime() > 0).then(|| FileFingerprint {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            size: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
 }
 
 struct WalkState {
@@ -385,11 +422,10 @@ fn excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
         .any(|pair| pair[0] == "android" && (pair[1] == "data" || pair[1] == "obb"))
 }
 
-fn inspect_pdf(path: &Path, size: u64) -> Option<bool> {
+fn inspect_pdf(file: &mut File, size: u64) -> Option<bool> {
     if size < 5 {
         return None;
     }
-    let mut file = File::open(path).ok()?;
     let mut head = vec![0_u8; 4096.min(size as usize)];
     file.read_exact(&mut head).ok()?;
     if !head.starts_with(b"%PDF-") {
@@ -409,13 +445,26 @@ fn inspect_pdf(path: &Path, size: u64) -> Option<bool> {
     Some(false)
 }
 
-fn validate_pdf(path: &Path) -> Option<PdfEntry> {
+fn validate_pdf(path: &Path, cached: &HashMap<String, CacheEntry>) -> Option<PdfEntry> {
     let metadata = fs::symlink_metadata(path).ok()?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return None;
     }
+    // Check current access even on a cache hit, and fingerprint the open file.
+    let mut file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
     let size = metadata.len();
-    let encrypted = inspect_pdf(path, size)?;
+    let fingerprint = file_fingerprint(&metadata);
+    let known = cached
+        .get(path.to_string_lossy().as_ref())
+        .filter(|entry| Some(&entry.fingerprint) == fingerprint.as_ref());
+    let encrypted = match known {
+        Some(entry) => entry.is_encrypted,
+        None => inspect_pdf(&mut file, size)?,
+    };
     let modified_millis = metadata
         .modified()
         .ok()?
@@ -433,12 +482,26 @@ fn validate_pdf(path: &Path) -> Option<PdfEntry> {
             .map(|v| v.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Storage".into()),
         is_encrypted: encrypted,
+        content_revision: fingerprint.as_ref().map(|value| {
+            format!(
+                "{}:{}:{}:{}:{}:{}",
+                value.device,
+                value.inode,
+                value.modified.0,
+                value.modified.1,
+                value.changed.0,
+                value.changed.1
+            )
+        }),
+        fingerprint,
+        reused_metadata: known.is_some(),
     })
 }
 
 fn walk_concurrently(
     roots: &[String],
     exclusions: &[PathBuf],
+    cached: &HashMap<String, CacheEntry>,
     workers: usize,
     control: Option<&Arc<JobRecord>>,
 ) -> Result<Vec<PdfEntry>, JobFailure> {
@@ -511,7 +574,7 @@ fn walk_concurrently(
                                 .extension()
                                 .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
                         {
-                            if let Some(pdf) = validate_pdf(&path) {
+                            if let Some(pdf) = validate_pdf(&path, cached) {
                                 found.push(pdf);
                             }
                         }
@@ -548,8 +611,11 @@ fn walk_concurrently(
     Ok(Arc::try_unwrap(output).unwrap().into_inner().unwrap())
 }
 
-fn hash_file(path: &str, control: Option<&Arc<JobRecord>>) -> Option<String> {
-    let mut file = File::open(path).ok()?;
+fn hash_file(entry: &PdfEntry, control: Option<&Arc<JobRecord>>) -> Option<String> {
+    let mut file = File::open(&entry.path).ok()?;
+    if file_fingerprint(&file.metadata().ok()?) != entry.fingerprint {
+        return None;
+    }
     let mut hasher = blake3::Hasher::new();
     let mut buffer = vec![0_u8; 256 * 1024];
     loop {
@@ -562,7 +628,8 @@ fn hash_file(path: &str, control: Option<&Arc<JobRecord>>) -> Option<String> {
         }
         hasher.update(&buffer[..count]);
     }
-    Some(hasher.finalize().to_hex().to_string())
+    (file_fingerprint(&file.metadata().ok()?) == entry.fingerprint)
+        .then(|| hasher.finalize().to_hex().to_string())
 }
 
 fn load_cache(path: Option<&str>) -> HashMap<String, CacheEntry> {
@@ -577,17 +644,23 @@ fn save_cache(path: Option<&str>, cache: &HashMap<String, CacheEntry>) {
     if let Some(parent) = target.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let temporary = target.with_extension("tmp");
+    static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+    let temporary = target.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        TEMP_ID.fetch_add(1, Ordering::Relaxed)
+    ));
     if let Ok(bytes) = serde_json::to_vec(cache) {
-        if fs::write(&temporary, bytes).is_ok() {
-            let _ = fs::rename(temporary, target);
+        if fs::write(&temporary, bytes).is_err() || fs::rename(&temporary, target).is_err() {
+            let _ = fs::remove_file(temporary);
         }
     }
 }
 
 fn find_duplicates(
     files: &[PdfEntry],
-    cache_path: Option<&str>,
+    old_cache: &HashMap<String, CacheEntry>,
+    fresh_cache: &Mutex<HashMap<String, CacheEntry>>,
     workers: usize,
     control: Option<&Arc<JobRecord>>,
 ) -> Result<(Vec<DuplicateGroup>, usize, usize), JobFailure> {
@@ -603,8 +676,6 @@ fn find_duplicates(
         .filter(|group| group.len() > 1)
         .flatten()
         .collect();
-    let old_cache = Arc::new(load_cache(cache_path));
-    let fresh_cache = Arc::new(Mutex::new(HashMap::new()));
     let hashes = Arc::new(Mutex::new(Vec::<(PdfEntry, String)>::new()));
     let index = Arc::new(AtomicUsize::new(0));
     let hashed = Arc::new(AtomicUsize::new(0));
@@ -621,8 +692,6 @@ fn find_duplicates(
     thread::scope(|scope| {
         for _ in 0..workers {
             let candidates = &candidates;
-            let old_cache = Arc::clone(&old_cache);
-            let fresh_cache = Arc::clone(&fresh_cache);
             let hashes = Arc::clone(&hashes);
             let index = Arc::clone(&index);
             let hashed = Arc::clone(&hashed);
@@ -636,30 +705,26 @@ fn find_duplicates(
                 let Some(file) = candidates.get(next) else {
                     return;
                 };
-                let digest = match old_cache.get(&file.path) {
-                    Some(cached)
-                        if cached.size_bytes == file.size_bytes
-                            && cached.modified_millis == file.modified_millis =>
-                    {
+                let cached_digest = old_cache
+                    .get(&file.path)
+                    .filter(|entry| Some(&entry.fingerprint) == file.fingerprint.as_ref())
+                    .and_then(|entry| entry.digest.as_ref());
+                let digest = match cached_digest {
+                    Some(value) => {
                         hits.fetch_add(1, Ordering::Relaxed);
-                        cached.digest.clone()
+                        value.clone()
                     }
-                    _ => {
-                        let Some(value) = hash_file(&file.path, control) else {
-                            return;
+                    None => {
+                        let Some(value) = hash_file(file, control) else {
+                            continue;
                         };
                         hashed.fetch_add(1, Ordering::Relaxed);
                         value
                     }
                 };
-                fresh_cache.lock().unwrap().insert(
-                    file.path.clone(),
-                    CacheEntry {
-                        size_bytes: file.size_bytes,
-                        modified_millis: file.modified_millis,
-                        digest: digest.clone(),
-                    },
-                );
+                if let Some(entry) = fresh_cache.lock().unwrap().get_mut(&file.path) {
+                    entry.digest = Some(digest.clone());
+                }
                 hashes.lock().unwrap().push((file.clone(), digest));
                 let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
                 if let Some(record) = control {
@@ -699,7 +764,6 @@ fn find_duplicates(
         })
         .collect();
     groups.sort_by(|a, b| b.reclaimable_bytes.cmp(&a.reclaimable_bytes));
-    save_cache(cache_path, &fresh_cache.lock().unwrap());
     Ok((
         groups,
         hashed.load(Ordering::Relaxed),
@@ -728,10 +792,36 @@ fn scan_controlled(
     if let Some(record) = control {
         record.update("Discovering PDFs", None, 0, None);
     }
-    let mut files = walk_concurrently(&request.roots, &exclusions, workers, control)?;
-    files.sort_by(|a, b| b.modified_millis.cmp(&a.modified_millis));
+    let cached = load_cache(request.cache_path.as_deref());
+    let mut files = walk_concurrently(&request.roots, &exclusions, &cached, workers, control)?;
+    files.sort_by(|a, b| {
+        b.modified_millis
+            .cmp(&a.modified_millis)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let fresh = Mutex::new(
+        files
+            .iter()
+            .filter_map(|file| {
+                let fingerprint = file.fingerprint.clone()?;
+                let digest = cached
+                    .get(&file.path)
+                    .filter(|entry| entry.fingerprint == fingerprint)
+                    .and_then(|entry| entry.digest.clone());
+                Some((
+                    file.path.clone(),
+                    CacheEntry {
+                        fingerprint,
+                        is_encrypted: file.is_encrypted,
+                        digest,
+                    },
+                ))
+            })
+            .collect(),
+    );
     let (duplicate_groups, files_hashed, cache_hits) =
-        find_duplicates(&files, request.cache_path.as_deref(), workers, control)?;
+        find_duplicates(&files, &cached, &fresh, workers, control)?;
+    save_cache(request.cache_path.as_deref(), &fresh.into_inner().unwrap());
     if let Some(record) = control {
         record.update("Finalizing index", None, files.len(), Some(files.len()));
     }
@@ -741,6 +831,7 @@ fn scan_controlled(
             files_considered: files.len(),
             files_hashed,
             cache_hits,
+            metadata_cache_hits: files.iter().filter(|file| file.reused_metadata).count(),
             workers,
         },
         files,
@@ -793,9 +884,10 @@ struct PdfFileWrite {
 }
 
 #[repr(C)]
-struct FileWriter {
+struct FileWriter<'a> {
     base: PdfFileWrite,
-    file: File,
+    file: BufWriter<File>,
+    record: &'a JobRecord,
     error: Option<io::Error>,
 }
 
@@ -807,7 +899,10 @@ unsafe extern "C" fn write_pdf_block(
     if writer.is_null() || data.is_null() {
         return 0;
     }
-    let writer = &mut *(writer as *mut FileWriter);
+    let writer = &mut *(writer as *mut FileWriter<'_>);
+    if writer.record.is_cancelled() {
+        return 0;
+    }
     let bytes = std::slice::from_raw_parts(data as *const u8, size as usize);
     match writer.file.write_all(bytes) {
         Ok(()) => 1,
@@ -971,7 +1066,11 @@ fn save_pdf_atomic(
     api: &PdfiumApi,
     document: PdfDocumentHandle,
     output_path: &str,
+    record: &JobRecord,
 ) -> Result<(), JobFailure> {
+    if record.is_cancelled() {
+        return Err(JobFailure::Cancelled);
+    }
     let output = Path::new(output_path);
     if output.exists() {
         return Err(JobFailure::External(JobError {
@@ -991,7 +1090,8 @@ fn save_pdf_atomic(
             version: 1,
             write_block: Some(write_pdf_block),
         },
-        file,
+        file: BufWriter::with_capacity(64 * 1024, file),
+        record,
         error: None,
     };
     let saved = unsafe { (api.save_as_copy)(document, &mut writer.base, 0) } != 0;
@@ -1007,6 +1107,10 @@ fn save_pdf_atomic(
         return Err(output_io_failure(error));
     }
     drop(writer);
+    if record.is_cancelled() {
+        let _ = fs::remove_file(&temporary);
+        return Err(JobFailure::Cancelled);
+    }
     if !saved {
         let _ = fs::remove_file(&temporary);
         return Err(pdfium_failure(api, "saving the PDF"));
@@ -1087,7 +1191,7 @@ fn native_merge(
             request.input_paths.len(),
             Some(request.input_paths.len()),
         );
-        save_pdf_atomic(api, output, &request.output_path)?;
+        save_pdf_atomic(api, output, &request.output_path, record)?;
         Ok(serde_json::json!({ "outputPath": request.output_path }))
     })();
     unsafe { (api.close_document)(output) };
@@ -1146,7 +1250,7 @@ fn native_organize(
             zero_based.len(),
             Some(zero_based.len()),
         );
-        save_pdf_atomic(api, output, &request.output_path)
+        save_pdf_atomic(api, output, &request.output_path, record)
             .map(|_| serde_json::json!({ "outputPath": request.output_path }))
     };
     unsafe {
@@ -1229,7 +1333,7 @@ fn native_split(
             };
             let path = output_dir.join(name);
             let path_string = path.to_string_lossy().into_owned();
-            let save_result = save_pdf_atomic(api, output, &path_string);
+            let save_result = save_pdf_atomic(api, output, &path_string, record);
             unsafe { (api.close_document)(output) };
             save_result?;
             outputs.push(path_string);
@@ -1527,6 +1631,53 @@ mod tests {
         assert_eq!(response.files.len(), 3);
         assert_eq!(response.duplicate_groups.len(), 1);
         assert_eq!(response.duplicate_groups[0].paths.len(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn warm_scan_reuses_metadata_but_rechecks_changed_and_missing_files() {
+        let root = std::env::temp_dir().join(format!("arcpdf-warm-index-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let a = root.join("a.pdf");
+        let b = root.join("b.pdf");
+        let c = root.join("c.pdf");
+        let pdf = b"%PDF-1.7
+empty___";
+        fs::write(&a, pdf).unwrap();
+        fs::write(&b, pdf).unwrap();
+        fs::write(&c, pdf).unwrap();
+        let run = || {
+            scan(ScanRequest {
+                roots: vec![root.to_string_lossy().into_owned()],
+                excluded_roots: vec![],
+                cache_path: Some(root.join("cache.json").to_string_lossy().into_owned()),
+                max_workers: Some(2),
+            })
+        };
+        let cold = run();
+        assert_eq!(cold.stats.files_hashed, 3);
+        assert_eq!(cold.stats.metadata_cache_hits, 0);
+        let warm = run();
+        assert_eq!(warm.stats.cache_hits, 3);
+        assert_eq!(warm.stats.metadata_cache_hits, 3);
+        fs::remove_file(b).unwrap();
+        let modified = fs::metadata(&a).unwrap().modified().unwrap();
+        fs::write(
+            &a,
+            b"%PDF-1.7
+/Encrypt",
+        )
+        .unwrap();
+        File::open(&a).unwrap().set_modified(modified).unwrap();
+        let changed = run();
+        assert_eq!(changed.files.len(), 2);
+        assert_eq!(changed.stats.metadata_cache_hits, 1);
+        assert_eq!(changed.stats.cache_hits, 1);
+        assert_eq!(changed.stats.files_hashed, 1);
+        assert!(changed.duplicate_groups.is_empty());
+        assert!(changed.files.iter().any(|entry| entry.is_encrypted));
         fs::remove_dir_all(root).unwrap();
     }
 

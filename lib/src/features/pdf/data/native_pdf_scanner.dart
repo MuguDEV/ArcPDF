@@ -42,6 +42,7 @@ class NativeScanStats {
     required this.filesConsidered,
     required this.filesHashed,
     required this.cacheHits,
+    this.metadataCacheHits = 0,
     required this.workers,
   });
 
@@ -49,6 +50,7 @@ class NativeScanStats {
   final int filesConsidered;
   final int filesHashed;
   final int cacheHits;
+  final int metadataCacheHits;
   final int workers;
 
   factory NativeScanStats.fromJson(Map<String, dynamic> json) =>
@@ -57,6 +59,7 @@ class NativeScanStats {
         filesConsidered: json['filesConsidered'] as int,
         filesHashed: json['filesHashed'] as int,
         cacheHits: json['cacheHits'] as int,
+        metadataCacheHits: json['metadataCacheHits'] as int? ?? 0,
         workers: json['workers'] as int,
       );
 }
@@ -156,6 +159,7 @@ class NativePdfScanner {
             ),
             locationLabel: item['locationLabel'] as String,
             isEncrypted: item['isEncrypted'] as bool,
+            contentRevision: item['contentRevision'] as String?,
           ),
         )
         .toList(growable: false);
