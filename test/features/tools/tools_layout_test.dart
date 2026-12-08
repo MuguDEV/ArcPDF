@@ -46,6 +46,9 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
+      expect(find.text('Merge PDFs'), findsOneWidget);
+      expect(find.text(PdfConversion.values.last.title), findsNothing,
+          reason: 'Off-screen rows should not be mounted on entry');
       for (final title in [
         'Merge PDFs',
         'Split PDF',

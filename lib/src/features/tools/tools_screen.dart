@@ -35,6 +35,7 @@ class ToolsScreen extends ConsumerWidget {
     return Scaffold(
       backgroundColor: theme.colorScheme.surface,
       body: CustomScrollView(
+        key: const PageStorageKey('tools-catalog'),
         physics: const BouncingScrollPhysics(
             parent: AlwaysScrollableScrollPhysics()),
         slivers: [
@@ -51,69 +52,66 @@ class ToolsScreen extends ConsumerWidget {
                     child: _buildSectionHeader('PDF utilities', context),
                   ),
                 ),
-                SliverToBoxAdapter(
-                  child: ToolCollection(children: [
+                SliverToolCollection(children: [
+                  ToolCard(
+                    title: 'Merge PDFs',
+                    subtitle: 'Combine multiple files',
+                    icon: ArcIcons.merge,
+                    onTap: () {
+                      ref.read(hapticServiceProvider).lightImpact();
+                      Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => const MergePdfsPage()));
+                    },
+                  ),
+                  ToolCard(
+                    title: 'Split PDF',
+                    subtitle: 'Split by range, interval, or odd and even pages',
+                    icon: ArcIcons.split,
+                    onTap: () {
+                      ref.read(hapticServiceProvider).lightImpact();
+                      Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => const SplitPdfPage()));
+                    },
+                  ),
+                  ToolCard(
+                    title: 'Organize pages',
+                    subtitle: 'Reorder, reverse, duplicate, crop, or extract',
+                    icon: ArcIcons.grid,
+                    onTap: () {
+                      ref.read(hapticServiceProvider).lightImpact();
+                      Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => const RearrangePagesPage()));
+                    },
+                  ),
+                  ToolCard(
+                    title: 'Compress PDF',
+                    subtitle: 'Reduce document size',
+                    icon: ArcIcons.compress,
+                    onTap: () => _handleCompress(context, ref),
+                  ),
+                  ToolCard(
+                    title: 'Edit metadata',
+                    subtitle: 'Edit or remove document properties',
+                    icon: ArcIcons.info,
+                    onTap: () {
+                      ref.read(hapticServiceProvider).lightImpact();
+                      Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => const MetadataEditorPage()));
+                    },
+                  ),
+                  for (final tool in PageUtility.values)
                     ToolCard(
-                      title: 'Merge PDFs',
-                      subtitle: 'Combine multiple files',
-                      icon: ArcIcons.merge,
+                      title: tool.title,
+                      subtitle: tool.subtitle,
+                      icon: tool.icon,
                       onTap: () {
                         ref.read(hapticServiceProvider).lightImpact();
-                        Navigator.of(context).push(MaterialPageRoute(
-                            builder: (_) => const MergePdfsPage()));
+                        Navigator.of(context).push(MaterialPageRoute<void>(
+                          builder: (_) => PdfPageUtilityPage(tool: tool),
+                        ));
                       },
                     ),
-                    ToolCard(
-                      title: 'Split PDF',
-                      subtitle:
-                          'Split by range, interval, or odd and even pages',
-                      icon: ArcIcons.split,
-                      onTap: () {
-                        ref.read(hapticServiceProvider).lightImpact();
-                        Navigator.of(context).push(MaterialPageRoute(
-                            builder: (_) => const SplitPdfPage()));
-                      },
-                    ),
-                    ToolCard(
-                      title: 'Organize pages',
-                      subtitle: 'Reorder, reverse, duplicate, crop, or extract',
-                      icon: ArcIcons.grid,
-                      onTap: () {
-                        ref.read(hapticServiceProvider).lightImpact();
-                        Navigator.of(context).push(MaterialPageRoute(
-                            builder: (_) => const RearrangePagesPage()));
-                      },
-                    ),
-                    ToolCard(
-                      title: 'Compress PDF',
-                      subtitle: 'Reduce document size',
-                      icon: ArcIcons.compress,
-                      onTap: () => _handleCompress(context, ref),
-                    ),
-                    ToolCard(
-                      title: 'Edit metadata',
-                      subtitle: 'Edit or remove document properties',
-                      icon: ArcIcons.info,
-                      onTap: () {
-                        ref.read(hapticServiceProvider).lightImpact();
-                        Navigator.of(context).push(MaterialPageRoute(
-                            builder: (_) => const MetadataEditorPage()));
-                      },
-                    ),
-                    for (final tool in PageUtility.values)
-                      ToolCard(
-                        title: tool.title,
-                        subtitle: tool.subtitle,
-                        icon: tool.icon,
-                        onTap: () {
-                          ref.read(hapticServiceProvider).lightImpact();
-                          Navigator.of(context).push(MaterialPageRoute<void>(
-                            builder: (_) => PdfPageUtilityPage(tool: tool),
-                          ));
-                        },
-                      ),
-                  ]),
-                ),
+                ]),
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.only(top: 24, bottom: 12),
@@ -121,68 +119,64 @@ class ToolsScreen extends ConsumerWidget {
                         _buildSectionHeader('Page editing and review', context),
                   ),
                 ),
-                SliverToBoxAdapter(
-                  child: ToolCollection(children: [
-                    for (final tool in AdvancedPdfTool.values)
-                      ToolCard(
-                        title: tool.title,
-                        subtitle: tool.subtitle,
-                        icon: tool.icon,
-                        onTap: () {
-                          ref.read(hapticServiceProvider).lightImpact();
-                          Navigator.of(context).push(MaterialPageRoute<void>(
-                            builder: (_) => AdvancedPdfToolPage(tool: tool),
-                          ));
-                        },
-                      ),
-                  ]),
-                ),
+                SliverToolCollection(children: [
+                  for (final tool in AdvancedPdfTool.values)
+                    ToolCard(
+                      title: tool.title,
+                      subtitle: tool.subtitle,
+                      icon: tool.icon,
+                      onTap: () {
+                        ref.read(hapticServiceProvider).lightImpact();
+                        Navigator.of(context).push(MaterialPageRoute<void>(
+                          builder: (_) => AdvancedPdfToolPage(tool: tool),
+                        ));
+                      },
+                    ),
+                ]),
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.only(top: 24, bottom: 12),
                     child: _buildSectionHeader('Conversion', context),
                   ),
                 ),
-                SliverToBoxAdapter(
-                  child: ToolCollection(children: [
+                SliverToolCollection(children: [
+                  ToolCard(
+                    title: 'Images to PDF',
+                    subtitle: 'Turn photos into a document',
+                    icon: ArcIcons.image,
+                    onTap: () {
+                      ref.read(hapticServiceProvider).lightImpact();
+                      Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => const ImagesToPdfPage()));
+                    },
+                  ),
+                  ToolCard(
+                    title: 'PDF to Images',
+                    subtitle: 'Save pages as images',
+                    icon: ArcIcons.images,
+                    onTap: () {
+                      ref.read(hapticServiceProvider).lightImpact();
+                      Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => const PdfToImagesPage()));
+                    },
+                  ),
+                  for (final tool in PdfConversion.values)
                     ToolCard(
-                      title: 'Images to PDF',
-                      subtitle: 'Turn photos into a document',
-                      icon: ArcIcons.image,
+                      title: tool.title,
+                      subtitle: tool.subtitle,
+                      icon: switch (tool) {
+                        PdfConversion.scan => ArcIcons.image,
+                        PdfConversion.table => ArcIcons.grid,
+                        _ => ArcIcons.document,
+                      },
                       onTap: () {
                         ref.read(hapticServiceProvider).lightImpact();
-                        Navigator.of(context).push(MaterialPageRoute(
-                            builder: (_) => const ImagesToPdfPage()));
+                        Navigator.of(context).push(MaterialPageRoute<void>(
+                          builder: (_) => ConversionPage(tool: tool),
+                        ));
                       },
                     ),
-                    ToolCard(
-                      title: 'PDF to Images',
-                      subtitle: 'Save pages as images',
-                      icon: ArcIcons.images,
-                      onTap: () {
-                        ref.read(hapticServiceProvider).lightImpact();
-                        Navigator.of(context).push(MaterialPageRoute(
-                            builder: (_) => const PdfToImagesPage()));
-                      },
-                    ),
-                    for (final tool in PdfConversion.values)
-                      ToolCard(
-                        title: tool.title,
-                        subtitle: tool.subtitle,
-                        icon: switch (tool) {
-                          PdfConversion.scan => ArcIcons.image,
-                          PdfConversion.table => ArcIcons.grid,
-                          _ => ArcIcons.document,
-                        },
-                        onTap: () {
-                          ref.read(hapticServiceProvider).lightImpact();
-                          Navigator.of(context).push(MaterialPageRoute<void>(
-                            builder: (_) => ConversionPage(tool: tool),
-                          ));
-                        },
-                      ),
-                  ]),
-                ),
+                ]),
                 const SliverSafeArea(
                   minimum: EdgeInsets.only(bottom: 24),
                   sliver: SliverToBoxAdapter(child: SizedBox.shrink()),

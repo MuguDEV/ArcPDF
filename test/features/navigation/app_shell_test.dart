@@ -22,6 +22,7 @@ import 'package:arcpdf/src/features/pdf/recent/recent_screen.dart';
 import 'package:arcpdf/src/features/settings/settings_controller.dart';
 import 'package:arcpdf/src/features/settings/settings_screen.dart';
 import 'package:arcpdf/src/features/tools/tools_screen.dart';
+import 'package:arcpdf/src/features/tools/conversion_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -406,8 +407,19 @@ void main() {
             .descendant(of: scroll, matching: find.byType(Scrollable))
             .first;
         final position = tester.state<ScrollableState>(scrollable).position;
-        position.jumpTo(position.maxScrollExtent);
-        await tester.pumpAndSettle();
+        if (index == 3) {
+          await tester.scrollUntilVisible(
+            find.text(PdfConversion.values.last.title),
+            400,
+            scrollable: scrollable,
+          );
+        }
+        // A lazy list can refine its estimated extent as rows come into view.
+        for (var attempt = 0; attempt < 4; attempt++) {
+          position.jumpTo(position.maxScrollExtent);
+          await tester.pumpAndSettle();
+          if (position.extentAfter <= 0.5) break;
+        }
         if (index < 3) {
           final cards =
               find.descendant(of: page, matching: find.byType(PdfCustomCard));
@@ -415,10 +427,18 @@ void main() {
           expect(tester.getRect(cards.last).bottom, lessThan(barRect.top));
         } else {
           final lastControl = index == 3
-              ? find.text('PDF to Images')
+              ? find.text(PdfConversion.values.last.title)
               : find.text('Check for Updates');
           expect(lastControl, findsOneWidget);
           expect(tester.getRect(lastControl).bottom, lessThan(barRect.top));
+        }
+        if (index == 3) {
+          container.read(navigationControllerProvider.notifier).setIndex(4);
+          await tester.pumpAndSettle();
+          container.read(navigationControllerProvider.notifier).setIndex(3);
+          await tester.pumpAndSettle();
+          expect(find.text(PdfConversion.values.last.title).hitTestable(),
+              findsOneWidget);
         }
         if (index == 0) {
           final fab = find.byTooltip('Scroll to top');

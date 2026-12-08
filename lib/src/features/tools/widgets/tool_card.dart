@@ -2,44 +2,50 @@ import 'package:flutter/material.dart';
 import '../../../shared/theme/arc_icons.dart';
 import '../../../shared/theme/arc_theme.dart';
 
-/// Natural-height rows at enlarged text; a compact toolbox on regular phones.
-class ToolCollection extends StatelessWidget {
-  const ToolCollection({super.key, required this.children});
+/// Lays out only the tool rows near the viewport, with natural text heights.
+class SliverToolCollection extends StatelessWidget {
+  const SliverToolCollection({super.key, required this.children});
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) =>
-      LayoutBuilder(builder: (context, constraints) {
+      SliverLayoutBuilder(builder: (context, constraints) {
         final largeText = MediaQuery.textScalerOf(context).scale(16) > 22;
         final columns = children.length == 1
             ? 1
-            : switch (constraints.maxWidth) {
+            : switch (constraints.crossAxisExtent) {
                 >= 1040 when !largeText => 4,
                 >= 700 when !largeText => 3,
                 >= 760 when largeText => 2,
                 >= 330 when !largeText => 2,
                 _ => 1,
               };
-        return Column(children: [
-          for (var row = 0; row < children.length; row += columns)
-            Padding(
+        return SliverList.builder(
+          itemCount: (children.length + columns - 1) ~/ columns,
+          itemBuilder: (context, index) {
+            final row = index * columns;
+            return Padding(
               padding: const EdgeInsets.only(bottom: 12),
-              child: IntrinsicHeight(
-                  child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var col = 0; col < columns; col++) ...[
-                    if (col > 0) const SizedBox(width: 12),
-                    Expanded(
-                      child: row + col < children.length
-                          ? children[row + col]
-                          : const SizedBox.shrink(),
+              child: columns == 1
+                  ? children[row]
+                  : IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (var col = 0; col < columns; col++) ...[
+                            if (col > 0) const SizedBox(width: 12),
+                            Expanded(
+                              child: row + col < children.length
+                                  ? children[row + col]
+                                  : const SizedBox.shrink(),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
-                  ],
-                ],
-              )),
-            ),
-        ]);
+            );
+          },
+        );
       });
 }
 
