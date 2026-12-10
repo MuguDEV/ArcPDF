@@ -977,6 +977,13 @@ struct PdfiumGate {
     claim_init: unsafe extern "C" fn() -> c_int,
 }
 
+impl PdfiumGate {
+    fn lock(&'static self) -> PdfiumGuard {
+        unsafe { (self.acquire)() };
+        PdfiumGuard(self)
+    }
+}
+
 struct PdfiumGuard(&'static PdfiumGate);
 
 impl Drop for PdfiumGuard {
@@ -985,38 +992,39 @@ impl Drop for PdfiumGuard {
     }
 }
 
-fn lock_pdfium(record: &JobRecord) -> Result<PdfiumGuard, JobFailure> {
+fn pdfium_gate() -> Result<&'static PdfiumGate, JobFailure> {
     static GATE: OnceLock<Result<PdfiumGate, String>> = OnceLock::new();
-    let gate = GATE
-        .get_or_init(|| unsafe {
-            let library = libloading::Library::new("libpdfrx_pdfium_gate.so")
-                .map_err(|error| error.to_string())?;
-            let enable: unsafe extern "C" fn() =
-                pdfium_symbol(&library, b"pdfrx_pdfium_gate_enable\0")?;
-            let acquire = pdfium_symbol(&library, b"pdfrx_pdfium_gate_acquire\0")?;
-            let release = pdfium_symbol(&library, b"pdfrx_pdfium_gate_release\0")?;
-            let claim_init = pdfium_symbol(&library, b"pdfrx_pdfium_gate_claim_init\0")?;
-            enable();
-            Ok(PdfiumGate {
-                _library: library,
-                acquire,
-                release,
-                claim_init,
-            })
+    GATE.get_or_init(|| unsafe {
+        let library = libloading::Library::new("libpdfrx_pdfium_gate.so")
+            .map_err(|error| error.to_string())?;
+        let enable: unsafe extern "C" fn() =
+            pdfium_symbol(&library, b"pdfrx_pdfium_gate_enable\0")?;
+        let acquire = pdfium_symbol(&library, b"pdfrx_pdfium_gate_acquire\0")?;
+        let release = pdfium_symbol(&library, b"pdfrx_pdfium_gate_release\0")?;
+        let claim_init = pdfium_symbol(&library, b"pdfrx_pdfium_gate_claim_init\0")?;
+        enable();
+        Ok(PdfiumGate {
+            _library: library,
+            acquire,
+            release,
+            claim_init,
         })
-        .as_ref()
-        .map_err(|message| {
-            JobFailure::External(JobError {
-                code: "native_backend_unavailable".into(),
-                message: message.clone(),
-                retryable: true,
-            })
-        })?;
+    })
+    .as_ref()
+    .map_err(|message| {
+        JobFailure::External(JobError {
+            code: "native_backend_unavailable".into(),
+            message: message.clone(),
+            retryable: true,
+        })
+    })
+}
+
+fn lock_pdfium(record: &JobRecord) -> Result<PdfiumGuard, JobFailure> {
     if record.is_cancelled() {
         return Err(JobFailure::Cancelled);
     }
-    unsafe { (gate.acquire)() };
-    let guard = PdfiumGuard(gate);
+    let guard = pdfium_gate()?.lock();
     if record.is_cancelled() {
         return Err(JobFailure::Cancelled);
     }
@@ -1068,6 +1076,89 @@ fn pdfium(guard: &PdfiumGuard) -> Result<&'static PdfiumApi, JobFailure> {
                 retryable: true,
             })
         })
+}
+
+fn with_pdfium<T>(
+    record: &JobRecord,
+    action: impl FnOnce(&'static PdfiumApi) -> Result<T, JobFailure>,
+) -> Result<T, JobFailure> {
+    let guard = lock_pdfium(record)?;
+    action(pdfium(&guard)?)
+}
+
+// Each handle belongs to one job. Every access stays behind the same process
+// gate, but other jobs and the reader can use PDFium between operations.
+struct NativePdfDocument {
+    handle: PdfDocumentHandle,
+    api: &'static PdfiumApi,
+    gate: &'static PdfiumGate,
+}
+
+impl NativePdfDocument {
+    fn open(path: &str, record: &JobRecord) -> Result<Self, JobFailure> {
+        Self::new(record, |api| open_pdf(api, path))
+    }
+
+    fn create(action: &str, record: &JobRecord) -> Result<Self, JobFailure> {
+        Self::new(record, |api| {
+            let handle = unsafe { (api.create_document)() };
+            if handle.is_null() {
+                return Err(pdfium_failure(api, action));
+            }
+            Ok(handle)
+        })
+    }
+
+    fn new(
+        record: &JobRecord,
+        create: impl FnOnce(&PdfiumApi) -> Result<PdfDocumentHandle, JobFailure>,
+    ) -> Result<Self, JobFailure> {
+        let guard = lock_pdfium(record)?;
+        let api = pdfium(&guard)?;
+        Ok(Self {
+            handle: create(api)?,
+            api,
+            gate: guard.0,
+        })
+    }
+
+    fn page_count(&self, record: &JobRecord) -> Result<c_int, JobFailure> {
+        with_pdfium(record, |api| {
+            Ok(unsafe { (api.get_page_count)(self.handle) })
+        })
+    }
+
+    fn import_selected(
+        &self,
+        source: &Self,
+        pages: &[c_int],
+        action: &str,
+        record: &JobRecord,
+    ) -> Result<(), JobFailure> {
+        with_pdfium(record, |api| {
+            let imported = unsafe {
+                (api.import_pages_by_index)(
+                    self.handle,
+                    source.handle,
+                    pages.as_ptr(),
+                    pages.len() as c_ulong,
+                    0,
+                )
+            } != 0;
+            if !imported {
+                return Err(pdfium_failure(api, action));
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Drop for NativePdfDocument {
+    fn drop(&mut self) {
+        // A cancelled job still has to release its PDFium handles.
+        let _guard = self.gate.lock();
+        unsafe { (self.api.close_document)(self.handle) };
+    }
 }
 
 fn pdfium_failure(api: &PdfiumApi, action: &str) -> JobFailure {
@@ -1141,8 +1232,7 @@ fn output_io_failure(error: io::Error) -> JobFailure {
 }
 
 fn save_pdf_atomic(
-    api: &PdfiumApi,
-    document: PdfDocumentHandle,
+    document: &NativePdfDocument,
     output_path: &str,
     record: &JobRecord,
 ) -> Result<(), JobFailure> {
@@ -1172,26 +1262,30 @@ fn save_pdf_atomic(
         record,
         error: None,
     };
-    let saved = unsafe { (api.save_as_copy)(document, &mut writer.base, 0) } != 0;
-    if saved {
-        if let Err(error) = writer.file.flush() {
-            drop(writer);
-            let _ = fs::remove_file(&temporary);
+    let saved = with_pdfium(record, |api| {
+        let saved = unsafe { (api.save_as_copy)(document.handle, &mut writer.base, 0) } != 0;
+        if record.is_cancelled() {
+            return Err(JobFailure::Cancelled);
+        }
+        if let Some(error) = writer.error.take() {
             return Err(output_io_failure(error));
         }
-    } else if let Some(error) = writer.error.take() {
-        drop(writer);
-        let _ = fs::remove_file(&temporary);
-        return Err(output_io_failure(error));
-    }
+        if !saved {
+            return Err(pdfium_failure(api, "saving the PDF"));
+        }
+        Ok(())
+    });
+    let saved = saved.and_then(|()| writer.file.flush().map_err(output_io_failure));
     drop(writer);
-    if record.is_cancelled() {
+    let saved = saved.and_then(|()| {
+        if record.is_cancelled() {
+            return Err(JobFailure::Cancelled);
+        }
+        Ok(())
+    });
+    if let Err(error) = saved {
         let _ = fs::remove_file(&temporary);
-        return Err(JobFailure::Cancelled);
-    }
-    if !saved {
-        let _ = fs::remove_file(&temporary);
-        return Err(pdfium_failure(api, "saving the PDF"));
+        return Err(error);
     }
     fs::rename(&temporary, output).map_err(|error| {
         let _ = fs::remove_file(&temporary);
@@ -1203,12 +1297,10 @@ fn run_native_pdf(
     request: NativePdfRequest,
     record: &Arc<JobRecord>,
 ) -> Result<serde_json::Value, JobFailure> {
-    let guard = lock_pdfium(record)?;
-    let api = pdfium(&guard)?;
     match request.operation.as_str() {
-        "merge" => native_merge(api, &request, record),
-        "organize" => native_organize(api, &request, record),
-        "split" => native_split(api, &request, record),
+        "merge" => native_merge(&request, record),
+        "organize" => native_organize(&request, record),
+        "split" => native_split(&request, record),
         _ => Err(JobFailure::External(JobError {
             code: "unsupported_operation".into(),
             message: "The requested native PDF operation is not supported.".into(),
@@ -1225,7 +1317,6 @@ fn run_reflow(
 }
 
 fn native_merge(
-    api: &PdfiumApi,
     request: &NativePdfRequest,
     record: &Arc<JobRecord>,
 ) -> Result<serde_json::Value, JobFailure> {
@@ -1236,49 +1327,41 @@ fn native_merge(
             retryable: true,
         }));
     }
-    let output = unsafe { (api.create_document)() };
-    if output.is_null() {
-        return Err(pdfium_failure(api, "creating the merged PDF"));
-    }
-    let result = (|| {
-        for (index, path) in request.input_paths.iter().enumerate() {
-            if record.is_cancelled() {
-                return Err(JobFailure::Cancelled);
-            }
-            record.update(
-                &format!(
-                    "Merging file {} of {}",
-                    index + 1,
-                    request.input_paths.len()
-                ),
-                Some(index as f64 / request.input_paths.len() as f64),
-                index,
-                Some(request.input_paths.len()),
-            );
-            let source = open_pdf(api, path)?;
-            let page_count = unsafe { (api.get_page_count)(output) };
-            let imported =
-                unsafe { (api.import_pages)(output, source, std::ptr::null(), page_count) } != 0;
-            unsafe { (api.close_document)(source) };
+    let output = NativePdfDocument::create("creating the merged PDF", record)?;
+    for (index, path) in request.input_paths.iter().enumerate() {
+        record.update(
+            &format!(
+                "Merging file {} of {}",
+                index + 1,
+                request.input_paths.len()
+            ),
+            Some(index as f64 / request.input_paths.len() as f64),
+            index,
+            Some(request.input_paths.len()),
+        );
+        let source = NativePdfDocument::open(path, record)?;
+        with_pdfium(record, |api| {
+            let page_count = unsafe { (api.get_page_count)(output.handle) };
+            let imported = unsafe {
+                (api.import_pages)(output.handle, source.handle, std::ptr::null(), page_count)
+            } != 0;
             if !imported {
                 return Err(pdfium_failure(api, "importing pages"));
             }
-        }
-        record.update(
-            "Writing merged PDF",
-            Some(0.95),
-            request.input_paths.len(),
-            Some(request.input_paths.len()),
-        );
-        save_pdf_atomic(api, output, &request.output_path, record)?;
-        Ok(serde_json::json!({ "outputPath": request.output_path }))
-    })();
-    unsafe { (api.close_document)(output) };
-    result
+            Ok(())
+        })?;
+    }
+    record.update(
+        "Writing merged PDF",
+        Some(0.95),
+        request.input_paths.len(),
+        Some(request.input_paths.len()),
+    );
+    save_pdf_atomic(&output, &request.output_path, record)?;
+    Ok(serde_json::json!({ "outputPath": request.output_path }))
 }
 
 fn native_organize(
-    api: &PdfiumApi,
     request: &NativePdfRequest,
     record: &Arc<JobRecord>,
 ) -> Result<serde_json::Value, JobFailure> {
@@ -1296,12 +1379,8 @@ fn native_organize(
             retryable: true,
         }));
     }
-    let source = open_pdf(api, input)?;
-    let output = unsafe { (api.create_document)() };
-    if output.is_null() {
-        unsafe { (api.close_document)(source) };
-        return Err(pdfium_failure(api, "creating the organized PDF"));
-    }
+    let source = NativePdfDocument::open(input, record)?;
+    let output = NativePdfDocument::create("creating the organized PDF", record)?;
     let zero_based: Vec<c_int> = request.pages.iter().map(|page| page - 1).collect();
     record.update(
         "Importing selected pages",
@@ -1309,38 +1388,18 @@ fn native_organize(
         0,
         Some(zero_based.len()),
     );
-    let imported = unsafe {
-        (api.import_pages_by_index)(
-            output,
-            source,
-            zero_based.as_ptr(),
-            zero_based.len() as c_ulong,
-            0,
-        )
-    } != 0;
-    let result = if !imported {
-        Err(pdfium_failure(api, "organizing pages"))
-    } else if record.is_cancelled() {
-        Err(JobFailure::Cancelled)
-    } else {
-        record.update(
-            "Writing PDF",
-            Some(0.9),
-            zero_based.len(),
-            Some(zero_based.len()),
-        );
-        save_pdf_atomic(api, output, &request.output_path, record)
-            .map(|_| serde_json::json!({ "outputPath": request.output_path }))
-    };
-    unsafe {
-        (api.close_document)(output);
-        (api.close_document)(source);
-    }
-    result
+    output.import_selected(&source, &zero_based, "organizing pages", record)?;
+    record.update(
+        "Writing PDF",
+        Some(0.9),
+        zero_based.len(),
+        Some(zero_based.len()),
+    );
+    save_pdf_atomic(&output, &request.output_path, record)?;
+    Ok(serde_json::json!({ "outputPath": request.output_path }))
 }
 
 fn native_split(
-    api: &PdfiumApi,
     request: &NativePdfRequest,
     record: &Arc<JobRecord>,
 ) -> Result<serde_json::Value, JobFailure> {
@@ -1351,29 +1410,19 @@ fn native_split(
             retryable: true,
         })
     })?;
-    let source = open_pdf(api, input)?;
-    let page_count = unsafe { (api.get_page_count)(source) };
+    let source = NativePdfDocument::open(input, record)?;
     let parsed_groups;
     let groups = if request.groups.is_empty() {
-        parsed_groups = match parse_native_page_groups(
+        parsed_groups = parse_native_page_groups(
             request.selection.as_deref().unwrap_or_default(),
-            page_count,
-        ) {
-            Ok(groups) => groups,
-            Err(error) => {
-                unsafe { (api.close_document)(source) };
-                return Err(error);
-            }
-        };
+            source.page_count(record)?,
+        )?;
         &parsed_groups
     } else {
         &request.groups
     };
     let output_dir = Path::new(&request.output_path);
-    if let Err(error) = fs::create_dir_all(output_dir) {
-        unsafe { (api.close_document)(source) };
-        return Err(output_io_failure(error));
-    }
+    fs::create_dir_all(output_dir).map_err(output_io_failure)?;
     let mut outputs = Vec::new();
     let result = (|| {
         for (index, group) in groups.iter().enumerate() {
@@ -1386,24 +1435,9 @@ fn native_split(
                 index,
                 Some(groups.len()),
             );
-            let output = unsafe { (api.create_document)() };
-            if output.is_null() {
-                return Err(pdfium_failure(api, "creating a split PDF"));
-            }
+            let output = NativePdfDocument::create("creating a split PDF", record)?;
             let pages: Vec<c_int> = group.pages.iter().map(|page| page - 1).collect();
-            let imported = unsafe {
-                (api.import_pages_by_index)(
-                    output,
-                    source,
-                    pages.as_ptr(),
-                    pages.len() as c_ulong,
-                    0,
-                )
-            } != 0;
-            if !imported {
-                unsafe { (api.close_document)(output) };
-                return Err(pdfium_failure(api, "splitting pages"));
-            }
+            output.import_selected(&source, &pages, "splitting pages", record)?;
             let name = match group.parity {
                 Some(PageParity::Odd) => "odd_pages.pdf".into(),
                 Some(PageParity::Even) => "even_pages.pdf".into(),
@@ -1412,9 +1446,7 @@ fn native_split(
             };
             let path = output_dir.join(name);
             let path_string = path.to_string_lossy().into_owned();
-            let save_result = save_pdf_atomic(api, output, &path_string, record);
-            unsafe { (api.close_document)(output) };
-            save_result?;
+            save_pdf_atomic(&output, &path_string, record)?;
             outputs.push(path_string);
         }
         Ok(serde_json::json!({
@@ -1422,7 +1454,6 @@ fn native_split(
             "outputFiles": outputs,
         }))
     })();
-    unsafe { (api.close_document)(source) };
     if result.is_err() {
         let _ = fs::remove_dir_all(output_dir);
     }

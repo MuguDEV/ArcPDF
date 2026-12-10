@@ -13,7 +13,13 @@ across open readers. Hidden tabs and a backgrounded app cancel scheduled
 renders and release PDF images. During a pinch or fast pan, the renderer can
 reuse a lower-resolution page image while it waits briefly to render the
 sharp visible area. The memory budget covers estimates for cached and pending
-images. Active visible pixels can briefly exceed it.
+images. Active visible pixels can briefly exceed it. Android memory pressure
+temporarily pauses nearby prefetch while visible pages continue to render.
+
+The reader and native workers share one PDFium lock. Reflow releases it
+between pages and groups the extracted geometry outside the lock. Native
+export releases it between imports and saves. PDFium can still hold the lock
+for the duration of a single large import or save.
 
 ## Library and exports
 

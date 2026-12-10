@@ -67,6 +67,14 @@ struct PageLayout {
     vector_regions: Vec<[f64; 4]>,
 }
 
+struct PageGeometry {
+    width: f64,
+    height: f64,
+    glyphs: Vec<Glyph>,
+    images: Vec<[f64; 4]>,
+    paths: Vec<[f64; 4]>,
+}
+
 pub(super) fn run(
     request: ReflowRequest,
     record: &Arc<JobRecord>,
@@ -83,12 +91,9 @@ pub(super) fn run(
         }
     }
 
-    let guard = super::lock_pdfium(record)?;
-    let api = pdfium(&guard)?;
-    let document = open_pdf(api, &request.input_path)?;
-    let page_count = unsafe { (api.get_page_count)(document) };
+    let document = NativePdfDocument::open(&request.input_path, record)?;
+    let page_count = document.page_count(record)?;
     if page_count <= 0 {
-        unsafe { (api.close_document)(document) };
         return Err(JobFailure::External(JobError {
             code: "empty_pdf".into(),
             message: "This PDF has no readable pages.".into(),
@@ -98,25 +103,27 @@ pub(super) fn run(
 
     let mut pages = Vec::with_capacity(page_count as usize);
     for index in 0..page_count {
-        if record.is_cancelled() {
-            unsafe { (api.close_document)(document) };
-            return Err(JobFailure::Cancelled);
-        }
         record.update(
             "Extracting text geometry",
             Some(index as f64 / page_count as f64 * 0.72),
             index as usize,
             Some(page_count as usize),
         );
-        match extract_page(api, document, index) {
-            Ok(page) => pages.push(page),
-            Err(error) => {
-                unsafe { (api.close_document)(document) };
-                return Err(error);
-            }
+        let geometry = with_pdfium(record, |api| extract_page(api, document.handle, index))?;
+        if record.is_cancelled() {
+            return Err(JobFailure::Cancelled);
         }
+        let number = index + 1;
+        pages.push(PageLayout {
+            number,
+            width: geometry.width,
+            height: geometry.height,
+            lines: cluster_lines(number, geometry.glyphs),
+            images: geometry.images,
+            vector_regions: cluster_vector_regions(geometry.paths, geometry.width, geometry.height),
+        });
     }
-    unsafe { (api.close_document)(document) };
+    drop(document);
 
     record.update(
         "Reconstructing reading order",
@@ -256,7 +263,7 @@ fn extract_page(
     api: &PdfiumApi,
     document: PdfDocumentHandle,
     index: i32,
-) -> Result<PageLayout, JobFailure> {
+) -> Result<PageGeometry, JobFailure> {
     let page = unsafe { (api.load_page)(document, index) };
     if page.is_null() {
         return Err(pdfium_failure(api, "loading a page for reflow"));
@@ -311,15 +318,14 @@ fn extract_page(
     unsafe {
         (api.text_close_page)(text_page);
     }
-    let (images, vector_regions) = page_regions(api, page, width, height);
+    let (images, paths) = page_regions(api, page, width, height);
     unsafe { (api.close_page)(page) };
-    Ok(PageLayout {
-        number: index + 1,
+    Ok(PageGeometry {
         width,
         height,
-        lines: cluster_lines(index + 1, glyphs),
+        glyphs,
         images,
-        vector_regions,
+        paths,
     })
 }
 
@@ -364,7 +370,7 @@ fn page_regions(
             paths.push(bounds);
         }
     }
-    (images, cluster_vector_regions(paths, width, height))
+    (images, paths)
 }
 
 fn cluster_vector_regions(

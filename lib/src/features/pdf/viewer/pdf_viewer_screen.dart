@@ -909,11 +909,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     final renderVisible = widget.isActive && _appActive;
     final configuredPreload = ref
         .watch(settingsControllerProvider.select((s) => s.readerPreloadExtent));
-    final preloadExtent = _underMemoryPressure
-        ? 0.0
-        : _pageCount >= 300
-            ? math.min(configuredPreload, .25)
-            : configuredPreload;
+    final preloadExtent = _underMemoryPressure ? 0.0 : configuredPreload;
     final surfaceKey = (
       theme.colorScheme,
       reducedMotion,

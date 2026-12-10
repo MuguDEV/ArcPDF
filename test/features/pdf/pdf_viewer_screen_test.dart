@@ -652,12 +652,12 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('fast flings travel farther across pages than slow swipes',
+  testWidgets('long PDFs keep prefetch and fast flings travel farther',
       (tester) async {
     final directory = Directory.systemTemp.createTempSync('arcpdf_fling_test');
     final file = File('${directory.path}/many_pages.pdf');
     final document = pdf.PdfDocument();
-    for (var i = 0; i < 40; i++) {
+    for (var i = 0; i < 305; i++) {
       document.pages.add();
     }
     file.writeAsBytesSync(document.saveSync());
@@ -674,6 +674,20 @@ void main() {
     }
     expect(controller.isReady, isTrue);
     await tester.pump();
+
+    for (var i = 0;
+        i < 100 &&
+            controller.visibleRenderState.value != PdfVisibleRenderState.ready;
+        i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(controller.visibleRenderState.value, PdfVisibleRenderState.ready);
+    await tester.pump();
+    expect(controller.pageCount, 305);
+    final parameters = tester.widget<PdfViewer>(find.byType(PdfViewer)).params;
+    expect(parameters.verticalCacheExtent, 0.5);
 
     Future<double> travel(double speed) async {
       await controller.goToPage(pageNumber: 10, duration: Duration.zero);
