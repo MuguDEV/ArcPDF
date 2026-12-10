@@ -12,7 +12,10 @@ stored size, uncompressed size, ZIP method, ratio and ELF PT_LOAD p_align.
 Also runs apksigner verify and zipalign -c -P 16 when the Android SDK is
 available (ANDROID_HOME or ANDROID_SDK_ROOT). Read only: never modifies APKs.
 """
+from argparse import ArgumentParser
 from collections import defaultdict
+import json
+from pathlib import Path
 import glob, hashlib, os, re, subprocess, sys, tempfile, zipfile
 
 METHODS = {0: "stored", 8: "deflate"}
@@ -174,26 +177,70 @@ def report(apk):
     return "\n".join(lines) + "\n"
 
 
+def growth_report(apks, baseline, snapshot, revision):
+    current = {}
+    for apk in apks:
+        name = Path(apk).name
+        with zipfile.ZipFile(apk) as archive:
+            entries = {
+                entry.filename: entry.compress_size for entry in archive.infolist()
+            }
+        current[name] = {"bytes": os.path.getsize(apk), "entries": entries}
+
+    previous = json.loads(baseline.read_text()) if baseline and baseline.is_file() else {}
+    lines = ["## APK size changes", ""]
+    if previous:
+        lines.extend([f"Compared with build `{previous['revision']}`.", ""])
+    else:
+        lines.extend(["First build in this configuration. This build establishes the baseline.", ""])
+    lines.extend(["| APK | Size | Change |", "| --- | ---: | ---: |"])
+    for name, apk in sorted(current.items()):
+        before = previous.get("apks", {}).get(name)
+        delta = apk["bytes"] - before["bytes"] if before else None
+        change = f"{delta:+,} B" if delta is not None else "—"
+        lines.append(f"| {name} | {apk['bytes']:,} B | {change} |")
+        if delta is not None and delta >= 512 * 1024:
+            print(f"::warning::{name} grew by {delta:,} bytes", file=sys.stderr)
+
+    for name, apk in sorted(current.items()):
+        before = previous.get("apks", {}).get(name)
+        if not before:
+            continue
+        changes = [
+            (entry, apk["entries"].get(entry, 0) - before["entries"].get(entry, 0))
+            for entry in apk["entries"].keys() | before["entries"].keys()
+        ]
+        changes = sorted((item for item in changes if item[1]),
+                         key=lambda item: (-abs(item[1]), item[0]))
+        if changes:
+            lines.extend(["", f"**{name} · largest ZIP entry changes**", ""])
+            lines.extend(f"- `{entry}` ({delta:+,} B)" for entry, delta in changes[:5])
+
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    snapshot.write_text(json.dumps({"revision": revision, "apks": current}, sort_keys=True))
+    return "\n".join(lines) + "\n"
+
+
 def main(argv):
     if argv and argv[0] == "validate":
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import apk_packaging_validate
         return apk_packaging_validate.main(argv[1:])
-    out = None
-    if "--out" in argv:
-        k = argv.index("--out")
-        out = argv[k + 1]
-        argv = argv[:k] + argv[k + 2:]
-    if not argv:
-        print(__doc__)
-        return 2
-    text = "# APK packaging report\n\n" + "\n".join(report(a) for a in argv)
-    if len(argv) == 2:
-        a, b = (os.path.getsize(x) for x in argv)
+    parser = ArgumentParser(description="Inspect APK packaging and size changes.")
+    parser.add_argument("apks", nargs="+")
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--snapshot", type=Path)
+    parser.add_argument("--revision", default="local")
+    args = parser.parse_args(argv)
+    text = "# APK packaging report\n\n" + "\n".join(report(a) for a in args.apks)
+    if args.snapshot:
+        text += "\n" + growth_report(args.apks, args.baseline, args.snapshot, args.revision)
+    elif len(args.apks) == 2:
+        a, b = (os.path.getsize(x) for x in args.apks)
         text += f"\n## Delta\n\nB - A = {b - a:,} bytes ({(b - a) / a * 100:.2f}%)\n"
-    if out:
-        with open(out, "w") as f:
-            f.write(text)
+    if args.out:
+        args.out.write_text(text)
     print(text)
     return 0
 

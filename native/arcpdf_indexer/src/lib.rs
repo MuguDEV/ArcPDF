@@ -968,14 +968,71 @@ unsafe fn pdfium_symbol<T: Copy>(library: &libloading::Library, name: &[u8]) -> 
         .map_err(|error| error.to_string())
 }
 
-fn pdfium() -> Result<&'static PdfiumApi, JobFailure> {
+// Use the same process-wide gate as pdfrx's Flutter renderer. An
+// independent Rust mutex would still let these calls overlap Dart's calls.
+struct PdfiumGate {
+    _library: libloading::Library,
+    acquire: unsafe extern "C" fn(),
+    release: unsafe extern "C" fn(),
+    claim_init: unsafe extern "C" fn() -> c_int,
+}
+
+struct PdfiumGuard(&'static PdfiumGate);
+
+impl Drop for PdfiumGuard {
+    fn drop(&mut self) {
+        unsafe { (self.0.release)() };
+    }
+}
+
+fn lock_pdfium(record: &JobRecord) -> Result<PdfiumGuard, JobFailure> {
+    static GATE: OnceLock<Result<PdfiumGate, String>> = OnceLock::new();
+    let gate = GATE
+        .get_or_init(|| unsafe {
+            let library = libloading::Library::new("libpdfrx_pdfium_gate.so")
+                .map_err(|error| error.to_string())?;
+            let enable: unsafe extern "C" fn() =
+                pdfium_symbol(&library, b"pdfrx_pdfium_gate_enable\0")?;
+            let acquire = pdfium_symbol(&library, b"pdfrx_pdfium_gate_acquire\0")?;
+            let release = pdfium_symbol(&library, b"pdfrx_pdfium_gate_release\0")?;
+            let claim_init = pdfium_symbol(&library, b"pdfrx_pdfium_gate_claim_init\0")?;
+            enable();
+            Ok(PdfiumGate {
+                _library: library,
+                acquire,
+                release,
+                claim_init,
+            })
+        })
+        .as_ref()
+        .map_err(|message| {
+            JobFailure::External(JobError {
+                code: "native_backend_unavailable".into(),
+                message: message.clone(),
+                retryable: true,
+            })
+        })?;
+    if record.is_cancelled() {
+        return Err(JobFailure::Cancelled);
+    }
+    unsafe { (gate.acquire)() };
+    let guard = PdfiumGuard(gate);
+    if record.is_cancelled() {
+        return Err(JobFailure::Cancelled);
+    }
+    Ok(guard)
+}
+
+fn pdfium(guard: &PdfiumGuard) -> Result<&'static PdfiumApi, JobFailure> {
     static PDFIUM: OnceLock<Result<PdfiumApi, String>> = OnceLock::new();
     PDFIUM
         .get_or_init(|| unsafe {
             let library =
                 libloading::Library::new("libpdfium.so").map_err(|error| error.to_string())?;
             let init_library: PdfInitLibrary = pdfium_symbol(&library, b"FPDF_InitLibrary\0")?;
-            init_library();
+            if (guard.0.claim_init)() != 0 {
+                init_library();
+            }
             Ok(PdfiumApi {
                 load_document: pdfium_symbol(&library, b"FPDF_LoadDocument\0")?,
                 create_document: pdfium_symbol(&library, b"FPDF_CreateNewDocument\0")?,
@@ -1146,7 +1203,8 @@ fn run_native_pdf(
     request: NativePdfRequest,
     record: &Arc<JobRecord>,
 ) -> Result<serde_json::Value, JobFailure> {
-    let api = pdfium()?;
+    let guard = lock_pdfium(record)?;
+    let api = pdfium(&guard)?;
     match request.operation.as_str() {
         "merge" => native_merge(api, &request, record),
         "organize" => native_organize(api, &request, record),

@@ -382,6 +382,25 @@ void main() {
     }
     expect(find.byType(PopupMenuButton<String>), findsNothing);
 
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1100, 780);
+    addTearDown(tester.view.reset);
+
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(viewer.controller!.pageNumber, 3);
+    await tester.tap(find.byTooltip('Page thumbnails'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byTooltip('Close reader panel'), findsOneWidget);
+    expect(viewer.controller!.pageNumber, 3);
+    expect(viewer.controller!.document, same(originalDocument));
+    await tester.tap(find.byTooltip('Close reader panel'));
+    tester.view.reset();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(viewer.controller!.pageNumber, 3);
+
     // Reflow uses the structured engine rather than displaying raw page text.
     await tester.tap(find.byTooltip('Reading controls'));
     await tester.pumpAndSettle();

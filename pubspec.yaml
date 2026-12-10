@@ -74,6 +74,7 @@ flutter:
   assets:
     - assets/brand/
     - assets/fonts/LUCIDE-LICENSE.txt
+    - assets/fonts/conversion/
   fonts:
     - family: ArcLucide
       fonts:

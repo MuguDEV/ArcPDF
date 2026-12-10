@@ -4,9 +4,11 @@ External Android tools are replaced by a fake runner, so no SDK is needed.
 Run: python3 -m pytest tool/tests -q   or   python3 -m unittest discover tool/tests
 """
 import json, os, struct, subprocess, sys, tempfile, time, unittest, zipfile
+from pathlib import Path
 
 TOOL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, TOOL_DIR)
+import apk_packaging_report as report
 import apk_packaging_validate as v  # noqa: E402
 
 TOOLS = {n: "/fake/" + n for n in v.REQUIRED_TOOLS}
@@ -574,6 +576,22 @@ class AabTests(Base):
 
 
 class CliTests(Base):
+    def test_growth_report_uses_previous_sizes_for_the_same_apk(self):
+        apk = Path(self.root) / "app-arm64-v8a-release.apk"
+        baseline = Path(self.root) / "snapshot.json"
+        with zipfile.ZipFile(apk, "w") as archive:
+            archive.writestr("classes.dex", b"123")
+        first = report.growth_report([apk], baseline, baseline, "first")
+        self.assertIn("establishes the baseline", first)
+
+        with zipfile.ZipFile(apk, "w") as archive:
+            archive.writestr("classes.dex", b"12345")
+        second = report.growth_report([apk], baseline, baseline, "second")
+        self.assertIn("Compared with build `first`", second)
+        self.assertIn(f"| {apk.name} | {apk.stat().st_size:,} B | +2 B |", second)
+        self.assertIn("`classes.dex` (+2 B)", second)
+        self.assertEqual(json.loads(baseline.read_text())["revision"], "second")
+
     def test_help(self):
         p = subprocess.run([sys.executable, os.path.join(TOOL_DIR, "apk_packaging_report.py"), "validate", "--help"],
                            capture_output=True, text=True)

@@ -178,7 +178,7 @@ Future<void> _pdfWorkerMain(List<Object?> request) async {
 Future<String?> _runManagedToolJob({
   required String operation,
   required String title,
-  required String outputPath,
+  String? stagingPath,
   required _ManagedToolAction action,
   void Function(JobProgress progress)? onProgress,
   Future<void> Function()? checkCancelled,
@@ -190,16 +190,18 @@ Future<String?> _runManagedToolJob({
       () async => checkCancelled?.call(),
     );
   }
+  String? jobId;
   try {
     var lastPlatformUpdate = DateTime.fromMillisecondsSinceEpoch(0);
     final result = await runtime.executeExternal(
       operation: operation,
       onHandle: (handle) {
+        jobId = handle.id.toString();
         unawaited(AndroidJobService.start(
           jobId: handle.id.toString(),
           title: title,
           stage: 'Preparing…',
-          outputPath: outputPath,
+          stagingPath: stagingPath,
         ));
       },
       action: (context) async {
@@ -218,6 +220,7 @@ Future<String?> _runManagedToolJob({
               progress: progress.percentage,
             );
             unawaited(AndroidJobService.update(
+              jobId: context.handle.id.toString(),
               stage: progress.stage,
               progress: progress.percentage,
             ));
@@ -245,7 +248,7 @@ Future<String?> _runManagedToolJob({
   } on NativeJobException catch (error) {
     throw ToolFailure.from(error);
   } finally {
-    await AndroidJobService.finish();
+    if (jobId != null) await AndroidJobService.finish(jobId!);
   }
 }
 
@@ -253,7 +256,6 @@ Future<Map<String, dynamic>> _runNativePdfJob({
   required NativeJobRuntime runtime,
   required Map<String, dynamic> request,
   required String title,
-  required String outputPath,
   void Function(JobProgress progress)? onProgress,
   Future<void> Function()? checkCancelled,
 }) async {
@@ -270,7 +272,7 @@ Future<Map<String, dynamic>> _runNativePdfJob({
           jobId: handle.id.toString(),
           title: title,
           stage: 'Preparing…',
-          outputPath: outputPath,
+          stagingPath: p.dirname(request['outputPath'] as String),
         ));
       },
       onEvent: (event) {
@@ -287,6 +289,7 @@ Future<Map<String, dynamic>> _runNativePdfJob({
                 const Duration(milliseconds: 250)) {
           lastPlatformUpdate = now;
           unawaited(AndroidJobService.update(
+            jobId: event.jobId.toString(),
             stage: event.stage,
             progress: progress,
           ));
@@ -324,7 +327,9 @@ Future<Map<String, dynamic>> _runNativePdfJob({
     throw ToolFailure(code, error.error.message);
   } finally {
     cancellationPoll?.cancel();
-    await AndroidJobService.finish();
+    if (nativeHandle != null) {
+      await AndroidJobService.finish(nativeHandle!.id.toString());
+    }
   }
 }
 
@@ -369,13 +374,28 @@ class ToolsService {
     try {
       final temp = File(p.join(staging.path, 'output'));
       await temp.writeAsBytes(bytes, flush: true);
-      if (!overwrite && await output.exists()) {
-        throw FileSystemException('Output already exists', outputPath);
-      }
-      await temp.rename(outputPath);
+      _publishFile(temp, output, overwrite: overwrite);
       return outputPath;
     } finally {
       await staging.delete(recursive: true);
+    }
+  }
+
+  // Reserve the destination exclusively before replacing that reservation.
+  // Other ArcPDF jobs can never reserve this name once it belongs to a job.
+  static void _publishFile(File staged, File output, {bool overwrite = false}) {
+    if (!overwrite) {
+      if (FileSystemEntity.typeSync(output.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw FileSystemException('Output already exists', output.path);
+      }
+      output.createSync(exclusive: true);
+    }
+    try {
+      staged.renameSync(output.path);
+    } catch (_) {
+      if (!overwrite) output.deleteSync();
+      rethrow;
     }
   }
 
@@ -768,6 +788,42 @@ class ToolsService {
           onHandle: onHandle);
 }
 
+/// The worker only receives a private pathname. Cancellation and worker
+/// failure can remove the staging directory without touching the destination.
+Future<String?> _stageExport(
+  String outputPath,
+  Future<void> Function()? checkCancelled,
+  Future<String?> Function(String stagedPath) action, {
+  bool directory = false,
+}) async {
+  await checkCancelled?.call();
+  final parent = Directory(p.dirname(outputPath));
+  if (directory) await parent.create(recursive: true);
+  if (FileSystemEntity.typeSync(outputPath, followLinks: false) !=
+      FileSystemEntityType.notFound) {
+    throw FileSystemException('Output already exists', outputPath);
+  }
+  final staging = await parent.createTemp('.arcpdf_export_');
+  final stagedPath = p.join(staging.path, directory ? 'pages' : 'document.pdf');
+  try {
+    final result = await action(stagedPath);
+    await checkCancelled?.call();
+    if (result == null) return null;
+    if (directory) {
+      if (FileSystemEntity.typeSync(outputPath, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw FileSystemException('Output already exists', outputPath);
+      }
+      Directory(stagedPath).renameSync(outputPath);
+    } else {
+      ToolsService._publishFile(File(stagedPath), File(outputPath));
+    }
+    return outputPath;
+  } finally {
+    await staging.delete(recursive: true);
+  }
+}
+
 class _MergePdfsJob extends Job<String?> {
   final List<String> inputPaths;
   final String outputPath;
@@ -791,46 +847,45 @@ class _MergePdfsJob extends Job<String?> {
         totalBytes += await file.length();
         if (totalBytes > _mergeInputLimitBytes) return null;
       }
-      final nativeRuntime =
-          Platform.isAndroid ? NativeJobRuntime.tryOpen() : null;
-      if (nativeRuntime != null) {
-        final result = await _runNativePdfJob(
-          runtime: nativeRuntime,
-          request: {
-            'operation': 'merge',
-            'inputPaths': inputPaths,
-            'outputPath': outputPath,
-          },
+      return await _stageExport(outputPath, checkCancelled, (stagedPath) async {
+        final nativeRuntime =
+            Platform.isAndroid ? NativeJobRuntime.tryOpen() : null;
+        if (nativeRuntime != null) {
+          final result = await _runNativePdfJob(
+            runtime: nativeRuntime,
+            request: {
+              'operation': 'merge',
+              'inputPaths': inputPaths,
+              'outputPath': stagedPath,
+            },
+            title: 'Merging PDFs',
+            onProgress: onProgress,
+            checkCancelled: checkCancelled,
+          );
+          return result['outputPath'] as String?;
+        }
+        return await _runManagedToolJob(
+          operation: 'merge',
           title: 'Merging PDFs',
-          outputPath: outputPath,
+          stagingPath: p.dirname(stagedPath),
           onProgress: onProgress,
           checkCancelled: checkCancelled,
+          action: (report, check) async {
+            report(const JobProgress(percentage: 0, stage: 'Preparing merge…'));
+            await check();
+            final result = await _runPdfWorker(
+              operation: _PdfWorkerOperation.merge,
+              arguments: [inputPaths, stagedPath],
+              onProgress: report,
+              checkCancelled: check,
+            );
+            await check();
+            report(const JobProgress(percentage: 1, stage: 'Merge complete'));
+            return result;
+          },
         );
-        return result['outputPath'] as String?;
-      }
-      return await _runManagedToolJob(
-        operation: 'merge',
-        title: 'Merging PDFs',
-        outputPath: outputPath,
-        onProgress: onProgress,
-        checkCancelled: checkCancelled,
-        action: (report, check) async {
-          report(const JobProgress(percentage: 0, stage: 'Preparing merge…'));
-          await check();
-          final result = await _runPdfWorker(
-            operation: _PdfWorkerOperation.merge,
-            arguments: [inputPaths, outputPath],
-            onProgress: report,
-            checkCancelled: check,
-          );
-          await check();
-          report(const JobProgress(percentage: 1, stage: 'Merge complete'));
-          return result;
-        },
-      );
+      });
     } on JobCancelledException {
-      final output = File(outputPath);
-      if (await output.exists()) await output.delete();
       rethrow;
     } on ToolFailure {
       rethrow;
@@ -854,36 +909,36 @@ class _RearrangePdfJob extends Job<String?> {
       onProgress
           ?.call(const JobProgress(percentage: 0, stage: 'Preparing pages…'));
       if (checkCancelled != null) await checkCancelled();
-      final nativeRuntime =
-          Platform.isAndroid ? NativeJobRuntime.tryOpen() : null;
-      if (nativeRuntime != null) {
-        final result = await _runNativePdfJob(
-          runtime: nativeRuntime,
-          request: {
-            'operation': 'organize',
-            'inputPath': inputPath,
-            'outputPath': outputPath,
-            'pages': pagesToExtract,
-          },
-          title: 'Organizing PDF',
-          outputPath: outputPath,
+      return await _stageExport(outputPath, checkCancelled, (stagedPath) async {
+        final nativeRuntime =
+            Platform.isAndroid ? NativeJobRuntime.tryOpen() : null;
+        if (nativeRuntime != null) {
+          final result = await _runNativePdfJob(
+            runtime: nativeRuntime,
+            request: {
+              'operation': 'organize',
+              'inputPath': inputPath,
+              'outputPath': stagedPath,
+              'pages': pagesToExtract,
+            },
+            title: 'Organizing PDF',
+            onProgress: onProgress,
+            checkCancelled: checkCancelled,
+          );
+          return result['outputPath'] as String?;
+        }
+        final result = await _runPdfWorker(
+          operation: _PdfWorkerOperation.rearrange,
+          arguments: [inputPath, stagedPath, pagesToExtract],
           onProgress: onProgress,
           checkCancelled: checkCancelled,
         );
-        return result['outputPath'] as String?;
-      }
-      final result = await _runPdfWorker(
-        operation: _PdfWorkerOperation.rearrange,
-        arguments: [inputPath, outputPath, pagesToExtract],
-        onProgress: onProgress,
-        checkCancelled: checkCancelled,
-      );
-      if (checkCancelled != null) await checkCancelled();
-      onProgress?.call(const JobProgress(percentage: 1, stage: 'Pages saved'));
-      return result;
+        if (checkCancelled != null) await checkCancelled();
+        onProgress
+            ?.call(const JobProgress(percentage: 1, stage: 'Pages saved'));
+        return result;
+      });
     } on JobCancelledException {
-      final output = File(outputPath);
-      if (await output.exists()) await output.delete();
       rethrow;
     } on ToolFailure {
       rethrow;
@@ -908,53 +963,53 @@ class _SplitPdfSelectionJob extends Job<String?> {
     try {
       onProgress?.call(const JobProgress(percentage: 0, stage: 'Reading PDF…'));
       if (checkCancelled != null) await checkCancelled();
-      final nativeRuntime =
-          Platform.isAndroid ? NativeJobRuntime.tryOpen() : null;
-      if (nativeRuntime != null) {
-        final groups = mode == PdfSplitMode.ranges
-            ? const <PdfSplitGroup>[]
-            : planPdfSplit(selection,
-                pageCount: await ToolsService.readPageCount(inputPath),
-                mode: mode);
-        await checkCancelled?.call();
-        final result = await _runNativePdfJob(
-          runtime: nativeRuntime,
-          request: {
-            'operation': 'split',
-            'inputPath': inputPath,
-            'outputPath': outputPath,
-            'selection': selection,
-            if (groups.isNotEmpty)
-              'groups': [
-                for (final group in groups)
-                  {
-                    'start': group.selection.start,
-                    'end': group.selection.end,
-                    'pages': group.selection.pages,
-                    if (mode == PdfSplitMode.oddAndEven)
-                      'parity': group.selection.start.isOdd ? 'odd' : 'even',
-                  },
-              ],
-          },
-          title: 'Splitting PDF',
-          outputPath: outputPath,
+      return await _stageExport(outputPath, checkCancelled, (stagedPath) async {
+        final nativeRuntime =
+            Platform.isAndroid ? NativeJobRuntime.tryOpen() : null;
+        if (nativeRuntime != null) {
+          final groups = mode == PdfSplitMode.ranges
+              ? const <PdfSplitGroup>[]
+              : planPdfSplit(selection,
+                  pageCount: await ToolsService.readPageCount(inputPath),
+                  mode: mode);
+          await checkCancelled?.call();
+          final result = await _runNativePdfJob(
+            runtime: nativeRuntime,
+            request: {
+              'operation': 'split',
+              'inputPath': inputPath,
+              'outputPath': stagedPath,
+              'selection': selection,
+              if (groups.isNotEmpty)
+                'groups': [
+                  for (final group in groups)
+                    {
+                      'start': group.selection.start,
+                      'end': group.selection.end,
+                      'pages': group.selection.pages,
+                      if (mode == PdfSplitMode.oddAndEven)
+                        'parity': group.selection.start.isOdd ? 'odd' : 'even',
+                    },
+                ],
+            },
+            title: 'Splitting PDF',
+            onProgress: onProgress,
+            checkCancelled: checkCancelled,
+          );
+          return result['outputPath'] as String?;
+        }
+        final result = await _runPdfWorker(
+          operation: _PdfWorkerOperation.splitSelection,
+          arguments: [inputPath, stagedPath, selection, mode.index],
           onProgress: onProgress,
           checkCancelled: checkCancelled,
         );
-        return result['outputPath'] as String?;
-      }
-      final result = await _runPdfWorker(
-        operation: _PdfWorkerOperation.splitSelection,
-        arguments: [inputPath, outputPath, selection, mode.index],
-        onProgress: onProgress,
-        checkCancelled: checkCancelled,
-      );
-      if (checkCancelled != null) await checkCancelled();
-      onProgress?.call(const JobProgress(percentage: 1, stage: 'Pages saved'));
-      return result;
+        if (checkCancelled != null) await checkCancelled();
+        onProgress
+            ?.call(const JobProgress(percentage: 1, stage: 'Pages saved'));
+        return result;
+      }, directory: true);
     } on JobCancelledException {
-      final output = Directory(outputPath);
-      if (await output.exists()) await output.delete(recursive: true);
       rethrow;
     } on FormatException {
       rethrow;
@@ -1090,18 +1145,19 @@ class _ImagesToPdfJob extends Job<String?> {
           );
         }
       }
-      final result = await _runPdfWorker(
-        operation: _PdfWorkerOperation.imagesToPdf,
-        arguments: [imagePaths, outputPath, pageSize.index, margin],
-        onProgress: onProgress,
-        checkCancelled: checkCancelled,
-      );
-      if (checkCancelled != null) await checkCancelled();
-      onProgress?.call(const JobProgress(percentage: 1, stage: 'PDF created'));
-      return result;
+      return await _stageExport(outputPath, checkCancelled, (stagedPath) async {
+        final result = await _runPdfWorker(
+          operation: _PdfWorkerOperation.imagesToPdf,
+          arguments: [imagePaths, stagedPath, pageSize.index, margin],
+          onProgress: onProgress,
+          checkCancelled: checkCancelled,
+        );
+        if (checkCancelled != null) await checkCancelled();
+        onProgress
+            ?.call(const JobProgress(percentage: 1, stage: 'PDF created'));
+        return result;
+      });
     } on JobCancelledException {
-      final output = File(outputPath);
-      if (await output.exists()) await output.delete();
       rethrow;
     } on ToolFailure {
       rethrow;
@@ -1193,7 +1249,6 @@ class _CompressPdfJob extends Job<String?> {
       _runManagedToolJob(
         operation: 'compression',
         title: 'Compressing PDF',
-        outputPath: outputPath,
         onProgress: onProgress,
         checkCancelled: checkCancelled,
         action: (report, check) => ToolsService._compressPdfImpl(

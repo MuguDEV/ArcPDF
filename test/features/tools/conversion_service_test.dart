@@ -24,6 +24,19 @@ void main() {
     expect(ascii.decode(bytes.take(5).toList()), '%PDF-');
   });
 
+  test('multilingual notes retain supported scripts in PDF text', () async {
+    Pdfrx.cacheDirectoryPath ??= Directory.systemTemp.path;
+    const source = 'ArcPDF café नमस्ते தமிழ் 中文';
+    final bytes = await ConversionService.notesPdf(
+      ConversionService.readNotes(source, useMarkdown: false),
+      numbers: false,
+    );
+    final document = await PdfDocument.openData(bytes);
+    addTearDown(document.dispose);
+    final text = await document.pages.single.loadStructuredText();
+    expect(text.fullText.replaceAll(RegExp(r'\s+'), ' ').trim(), source);
+  });
+
   test('a long paragraph continues across PDF pages', () async {
     Pdfrx.cacheDirectoryPath ??= Directory.systemTemp.path;
     final bytes = await ConversionService.notesPdf(

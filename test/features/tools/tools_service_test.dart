@@ -138,6 +138,38 @@ void main() {
     expect(temp.listSync().whereType<Directory>(), isEmpty);
   });
 
+  test('cancelling organize never deletes an existing destination', () async {
+    late JobHandle<String?> handle;
+    final original = await File(source).readAsBytes();
+    final output = await File(source).copy('$source.existing.pdf');
+    await expectLater(
+      ToolsService.rearrangePdf(
+        source,
+        output.path,
+        [1],
+        onHandle: (value) => handle = value,
+        onProgress: (_) => handle.cancel(),
+      ),
+      throwsA(isA<JobCancelledException>()),
+    );
+    expect(await output.readAsBytes(), original);
+  });
+
+  test('concurrent saves cannot replace one another', () async {
+    final output = p.join(temp.path, 'same.pdf');
+    final results = await Future.wait([
+      for (final bytes in [
+        [1, 2],
+        [3, 4]
+      ])
+        ToolsService.save(bytes, output)
+            .then<Object>((value) => bytes, onError: (Object error) => error),
+    ]);
+    expect(results.whereType<FileSystemException>(), hasLength(1));
+    expect(await File(output).readAsBytes(),
+        results.whereType<List<int>>().single);
+  });
+
   test('metadata explicitly supports staged in-place replacement', () async {
     expect(
         await ToolsService.editPdfMetadata(

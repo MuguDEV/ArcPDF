@@ -102,7 +102,7 @@ class ReflowEngine {
     ReflowOcrService? ocrService,
   })  : _cacheDirectory = cacheDirectory ?? _defaultCacheDirectory,
         _nativeRuntime = nativeRuntime ?? NativeJobRuntime.tryOpen(),
-        _ocrService = ocrService ?? ReflowOcrService();
+        _ocrService = ocrService ?? ReflowOcrService.shared;
 
   static const engineVersion = 4;
   final Future<Directory> Function() _cacheDirectory;

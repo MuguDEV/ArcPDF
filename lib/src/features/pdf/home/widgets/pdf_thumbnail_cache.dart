@@ -18,6 +18,10 @@ class PdfThumbnailCache {
   static final _memCache = <(String, bool, String), ui.Image>{};
   static const int _maxMemCacheBytes = 12 * 1024 * 1024;
   static int _cachedBytes = 0;
+  static const _maxDiskBytes = 40 * 1024 * 1024;
+  static const _diskLifetime = Duration(days: 30);
+  static var _writesUntilTrim = 0;
+  static Future<void>? _diskTrim;
   static String? _cacheDir;
 
   static final Queue<_ThumbnailTask> _taskQueue = Queue<_ThumbnailTask>();
@@ -210,12 +214,50 @@ class PdfThumbnailCache {
     }
   }
 
+  static Future<void> _trimDisk(Directory directory) async {
+    try {
+      final cutoff = DateTime.now().subtract(_diskLifetime);
+      final entries = <({File file, FileStat stat})>[];
+      var bytes = 0;
+      await for (final entry in directory.list(followLinks: false)) {
+        if (entry is! File || !entry.path.endsWith('.png')) continue;
+        final stat = await entry.stat();
+        entries.add((file: entry, stat: stat));
+        bytes += stat.size;
+      }
+      entries.sort((a, b) => a.stat.modified.compareTo(b.stat.modified));
+      for (final entry in entries) {
+        if (bytes <= _maxDiskBytes && !entry.stat.modified.isBefore(cutoff)) {
+          break;
+        }
+        try {
+          await entry.file.delete();
+          bytes -= entry.stat.size;
+        } on FileSystemException {
+          // Another cache operation may already have removed this entry.
+        }
+      }
+    } on FileSystemException {
+      // Caching is optional.
+    }
+  }
+
   static Future<void> _writeThumbnail(File file, ui.Image image) async {
     try {
       final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      if (bytes != null) {
-        await file.writeAsBytes(
+      if (bytes == null) return;
+      final staging = await file.parent.createTemp('.write_');
+      try {
+        final temporary = await File('${staging.path}/image').writeAsBytes(
             bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes));
+        await temporary.rename(file.path);
+      } finally {
+        await staging.delete(recursive: true);
+      }
+      if (--_writesUntilTrim <= 0 && _diskTrim == null) {
+        _writesUntilTrim = 16;
+        _diskTrim = _trimDisk(file.parent).whenComplete(() => _diskTrim = null);
+        unawaited(_diskTrim);
       }
     } catch (_) {
       // Encoding and disk writes are best-effort, including their async errors.

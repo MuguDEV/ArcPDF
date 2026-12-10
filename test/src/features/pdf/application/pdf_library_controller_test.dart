@@ -201,5 +201,63 @@ void main() {
       expect(await changed.exists(), isTrue);
       expect(controller.state.duplicateGroups, [group]);
     });
+    test('keeps the last copy if the selected keeper disappears', () async {
+      final directory =
+          await Directory.systemTemp.createTemp('arcpdf_duplicate_changed_');
+      addTearDown(() => directory.delete(recursive: true));
+      final keep = File('${directory.path}/keep.pdf')
+        ..writeAsBytesSync([1, 2, 3, 4]);
+      final changed = File('${directory.path}/changed.pdf')
+        ..writeAsBytesSync([1, 2, 3, 4]);
+      final items = [PdfFileItem.fromFile(keep), PdfFileItem.fromFile(changed)];
+      final group = PdfDuplicateGroup(
+        digest: 'old-match',
+        sizeBytes: 4,
+        reclaimableBytes: 4,
+        paths: [keep.path, changed.path],
+      );
+      controller.state = controller.state.copyWith(
+        items: items,
+        duplicateGroups: [group],
+      );
+      await keep.delete();
+
+      final result = await controller.keepOnlyDuplicate(group, keep.path);
+
+      expect(result.deletedPaths, isEmpty);
+      expect(result.failedPaths, {changed.path});
+      expect(await changed.exists(), isTrue);
+      expect(controller.state.duplicateGroups, [group]);
+    });
+    test('refuses same-size changes even with an unchanged modification time',
+        () async {
+      final directory =
+          await Directory.systemTemp.createTemp('arcpdf_duplicate_changed_');
+      addTearDown(() => directory.delete(recursive: true));
+      final keep = File('${directory.path}/keep.pdf')
+        ..writeAsBytesSync([1, 2, 3, 4]);
+      final changed = File('${directory.path}/changed.pdf')
+        ..writeAsBytesSync([1, 2, 3, 4]);
+      final items = [PdfFileItem.fromFile(keep), PdfFileItem.fromFile(changed)];
+      final group = PdfDuplicateGroup(
+        digest: 'old-match',
+        sizeBytes: 4,
+        reclaimableBytes: 4,
+        paths: [keep.path, changed.path],
+      );
+      controller.state = controller.state.copyWith(
+        items: items,
+        duplicateGroups: [group],
+      );
+      await changed.writeAsBytes([9, 8, 7, 6]);
+      await changed.setLastModified(items[1].lastModified);
+
+      final result = await controller.keepOnlyDuplicate(group, keep.path);
+
+      expect(result.deletedPaths, isEmpty);
+      expect(result.failedPaths, {changed.path});
+      expect(await changed.exists(), isTrue);
+      expect(controller.state.duplicateGroups, [group]);
+    });
   });
 }

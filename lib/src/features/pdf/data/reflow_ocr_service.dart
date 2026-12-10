@@ -116,6 +116,24 @@ class ReflowOcrService {
       : _channel = channel ?? const MethodChannel('com.arcpdf.app/reflow_ocr'),
         _isAndroid = isAndroid ?? (() => Platform.isAndroid);
 
+  static final shared = ReflowOcrService();
+  static const _pageCacheLimit = 64;
+  static const _maxLinesPerCachedPage = 1000;
+
+  // Native OCR currently uses one Latin recognizer at one requested size.
+  final _pageCache =
+      <(String, int, DateTime, DateTime, int), Map<String, Object?>>{};
+
+  Future<(String, int, DateTime, DateTime)?> _fileRevision(String path) async {
+    try {
+      final stat = await File(path).stat();
+      if (stat.type != FileSystemEntityType.file) return null;
+      return (path, stat.size, stat.modified, stat.changed);
+    } on FileSystemException {
+      return null;
+    }
+  }
+
   final MethodChannel _channel;
   final bool Function() _isAndroid;
   final Map<String, void Function(OcrProgress)> _progress = {};
@@ -159,6 +177,32 @@ class ReflowOcrService {
     if (cancellation?.isCancelled ?? false) {
       return const OcrFailure(OcrException(OcrFailureKind.cancelled));
     }
+    final revision = identical(this, shared) ? await _fileRevision(path) : null;
+    if (cancellation?.isCancelled ?? false) {
+      return const OcrFailure(OcrException(OcrFailureKind.cancelled));
+    }
+    final cached = <int, Map<String, Object?>>{};
+    if (revision != null) {
+      final (file, size, modified, changed) = revision;
+      _pageCache.removeWhere((key, _) =>
+          key.$1 == file &&
+          (key.$2 != size || key.$3 != modified || key.$4 != changed));
+      for (final page in pages) {
+        final key = (file, size, modified, changed, page);
+        final hit = _pageCache.remove(key);
+        if (hit != null) {
+          cached[page] = hit;
+          _pageCache[key] = hit;
+        }
+      }
+    }
+    final missing = pages.where((page) => !cached.containsKey(page)).toList();
+    if (missing.isEmpty) {
+      final ordered = [for (final page in pages) cached[page]!];
+      onProgress?.call(OcrProgress(
+          page: pages.last, done: pages.length, total: pages.length));
+      return _hasText(ordered) ? OcrOk(ordered) : OcrEmptyText(ordered);
+    }
     if (!_handlerInstalled) {
       _channel.setMethodCallHandler(_handleNative);
       _handlerInstalled = true;
@@ -178,7 +222,14 @@ class ReflowOcrService {
       if (completer.isCompleted || (cancellation?.isCancelled ?? false)) {
         return;
       }
-      onProgress?.call(value);
+      if (cached.isEmpty) {
+        onProgress?.call(value);
+      } else {
+        onProgress?.call(OcrProgress(
+            page: value.page,
+            done: value.done + cached.length,
+            total: pages.length));
+      }
     };
     cancellation?._listen(onCancel);
 
@@ -188,7 +239,7 @@ class ReflowOcrService {
             await _channel.invokeListMethod<Object?>('recognizePages', {
           'requestId': requestId,
           'path': path,
-          'pages': pages,
+          'pages': missing,
           'maxDimension': 2400,
         });
         final recognized = (result ?? const [])
@@ -197,13 +248,38 @@ class ReflowOcrService {
                 page.map((key, value) => MapEntry(key.toString(), value)))
             .cast<Map<String, Object?>>()
             .toList(growable: false);
+        final validRevision =
+            revision != null && revision == await _fileRevision(path);
         if (cancellation?.isCancelled ?? false) {
           finish(const OcrFailure(OcrException(OcrFailureKind.cancelled)));
-        } else if (_hasText(recognized)) {
-          finish(OcrOk(recognized));
-        } else {
-          finish(OcrEmptyText(recognized));
+          return;
         }
+        if (revision != null && !validRevision) {
+          finish(const OcrFailure(OcrException(OcrFailureKind.failed,
+              'The source changed during recognition.')));
+          return;
+        }
+        for (final row in recognized) {
+          final page = row['page'];
+          if (page is! int) continue;
+          cached[page] = row;
+          if (revision != null &&
+              row['lines'] is List &&
+              (row['lines'] as List).length <= _maxLinesPerCachedPage) {
+            final (file, size, modified, changed) = revision;
+            _pageCache[(file, size, modified, changed, page)] = row;
+          }
+        }
+        while (_pageCache.length > _pageCacheLimit) {
+          _pageCache.remove(_pageCache.keys.first);
+        }
+        final ordered = revision == null
+            ? recognized
+            : [
+                for (final page in pages)
+                  if (cached[page] case final row?) row,
+              ];
+        finish(_hasText(ordered) ? OcrOk(ordered) : OcrEmptyText(ordered));
       } on MissingPluginException {
         finish(const OcrFailure(OcrException(
           OcrFailureKind.unsupportedDevice,

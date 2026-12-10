@@ -56,20 +56,21 @@ class MainActivity : FlutterFragmentActivity() {
                             call.argument<String>("jobId").orEmpty(),
                             call.argument<String>("title") ?: "ArcPDF operation",
                             call.argument<String>("stage") ?: "Preparing…",
-                            call.argument<String>("outputPath"),
+                            call.argument<String>("stagingPath"),
                         )
                         result.success(null)
                     }
                     "update" -> {
                         ArcPdfJobService.update(
                             this,
+                            call.argument<String>("jobId").orEmpty(),
                             call.argument<String>("stage") ?: "Working…",
                             call.argument<Int>("progress"),
                         )
                         result.success(null)
                     }
                     "finish" -> {
-                        ArcPdfJobService.finish(this)
+                        ArcPdfJobService.finish(this, call.argument<String>("jobId").orEmpty())
                         result.success(null)
                     }
                     "recover" -> result.success(ArcPdfJobService.recover(this))

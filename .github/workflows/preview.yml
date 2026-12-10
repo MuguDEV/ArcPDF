@@ -160,6 +160,13 @@ jobs:
           fi
           ls -lh out
 
+      - name: Restore APK size baseline
+        uses: actions/cache/restore@v4
+        with:
+          path: .arc-build/apk-size.json
+          key: apk-size-v1-preview-${{ inputs.abi }}-${{ inputs.compress_native_libs }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: apk-size-v1-preview-${{ inputs.abi }}-${{ inputs.compress_native_libs }}-${{ github.ref_name }}-
+
       - name: Summarize APK sizes and build caches
         shell: bash
         env:
@@ -187,7 +194,10 @@ jobs:
             echo
             echo "Gradle restore and build details are in the setup-gradle summary."
             echo
-            python3 tool/apk_packaging_report.py out/*.apk
+            python3 tool/apk_packaging_report.py out/*.apk \
+              --baseline .arc-build/apk-size.json \
+              --snapshot .arc-build/apk-size.json \
+              --revision "$GITHUB_SHA"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK
@@ -197,3 +207,9 @@ jobs:
           path: out/*.apk
           if-no-files-found: error
           retention-days: 7
+
+      - name: Save APK size baseline
+        uses: actions/cache/save@v4
+        with:
+          path: .arc-build/apk-size.json
+          key: apk-size-v1-preview-${{ inputs.abi }}-${{ inputs.compress_native_libs }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}

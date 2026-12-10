@@ -76,6 +76,8 @@ class PdfViewerScreen extends ConsumerStatefulWidget {
   ConsumerState<PdfViewerScreen> createState() => _PdfViewerScreenState();
 }
 
+enum _ReaderPanel { pages, bookmarks, outline, search }
+
 class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver, RouteAware {
   final PdfViewerController _pdfViewerController = PdfViewerController();
@@ -92,11 +94,16 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
   bool _restoringProgress = false;
   bool _progressWritable = false;
 
+  _ReaderPanel? _readerPanel;
+  List<PdfOutlineNode> _readerOutline = const [];
+
   bool _firstRenderSettled = false;
   bool _documentReady = false;
   bool _loadTimedOut = false;
   bool _routeVisible = true;
   bool _appActive = true;
+  Timer? _memoryRecovery;
+  bool _underMemoryPressure = false;
   bool _keepAwake = false;
   bool _viewerUpdateScheduled = false;
 
@@ -203,6 +210,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
       ..removeListener(_onFirstRender)
       ..addListener(_onFirstRender);
     setState(() {
+      _readerPanel = null;
+      _readerOutline = const [];
       _firstRenderSettled = false;
       _viewerKey = GlobalKey();
       _fileExists = File(widget.item.path).exists();
@@ -284,6 +293,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
 
   @override
   void dispose() {
+    _memoryRecovery?.cancel();
     _removeSpeechHandler();
     pdfRouteObserver.unsubscribe(this);
     WidgetsBinding.instance.removeObserver(this);
@@ -342,7 +352,13 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
 
   @override
   void didHaveMemoryPressure() {
-    if (widget.isActive) ref.read(_readerImageBudgetProvider).clear();
+    if (!widget.isActive) return;
+    ref.read(_readerImageBudgetProvider).clear();
+    if (!_underMemoryPressure) setState(() => _underMemoryPressure = true);
+    _memoryRecovery?.cancel();
+    _memoryRecovery = Timer(const Duration(seconds: 30), () {
+      if (mounted) setState(() => _underMemoryPressure = false);
+    });
   }
 
   void _onPdfViewerChanged() {
@@ -720,7 +736,10 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     _searchFocus.unfocus();
     _searchController.clear();
     _textSearcher?.resetTextSearch();
-    setState(() => _isSearching = false);
+    setState(() {
+      _isSearching = false;
+      if (_readerPanel == _ReaderPanel.search) _readerPanel = null;
+    });
     if (returnToReading && origin != null && _pdfViewerController.isReady) {
       unawaited(_restoreSearchOrigin(origin.page, origin.matrix));
     }
@@ -744,6 +763,10 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
 
   Future<void> _showSearchResults(PdfTextSearchSession searcher) async {
     _searchFocus.unfocus();
+    if (_usesReaderPanel) {
+      setState(() => _readerPanel = _ReaderPanel.search);
+      return;
+    }
     final query = _searchController.text;
     final selected = await showModalBottomSheet<PdfTextSearchResult>(
       context: context,
@@ -758,6 +781,11 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
         _searchController.text != query) {
       return;
     }
+    _selectSearchResult(searcher, selected);
+  }
+
+  void _selectSearchResult(
+      PdfTextSearchSession searcher, PdfTextSearchResult selected) {
     final index = searcher.matches.indexWhere((item) =>
         item.pageNumber == selected.pageNumber && item.start == selected.start);
     if (index >= 0) {
@@ -879,8 +907,13 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
         ref.watch(settingsControllerProvider.select((s) => s.readerCacheMb));
     final budget = ref.watch(_readerImageBudgetProvider);
     final renderVisible = widget.isActive && _appActive;
-    final preloadExtent = ref
+    final configuredPreload = ref
         .watch(settingsControllerProvider.select((s) => s.readerPreloadExtent));
+    final preloadExtent = _underMemoryPressure
+        ? 0.0
+        : _pageCount >= 300
+            ? math.min(configuredPreload, .25)
+            : configuredPreload;
     final surfaceKey = (
       theme.colorScheme,
       reducedMotion,
@@ -902,296 +935,300 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
       _documentSurface = null;
     }
 
-    return Scaffold(
-      backgroundColor: theme.colorScheme.surface,
-      body: Stack(
-        children: [
-          // Page counters and chrome changes must not rebuild the PDF renderer.
-          if (_loadTimedOut)
-            _buildLoadError(
-              context,
-              'Loading took too long. Go back and reopen the file. If the '
-              'problem continues, the PDF may be damaged or unsupported.',
-            )
-          else
-            _documentSurface ??= FutureBuilder<bool>(
-              future: _fileExists,
-              builder: (context, snapshot) {
-                if (snapshot.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                if (snapshot.hasError || snapshot.data != true) {
-                  return _buildLoadError(
-                      context, 'The PDF file is unavailable or empty.');
-                }
-                final viewer = PdfViewer.file(
-                  widget.item.path,
-                  key: _viewerKey,
-                  initialPageNumber: _initialPage > 0 ? _initialPage : 1,
-                  controller: _pdfViewerController,
-                  passwordProvider: () async =>
-                      mounted ? _showPasswordPrompt(context) : null,
-                  params: PdfViewerParams(
-                    isVisible: renderVisible,
-                    imageCacheBudget: budget,
-                    behaviorControlParams: PdfViewerBehaviorControlParams(
-                      trailingPageLoadingDelay:
-                          const Duration(milliseconds: 250),
-                      partialImageLoadingDelay:
-                          Duration(milliseconds: lowPowerMode ? 150 : 90),
+    final reader = Stack(
+      children: [
+        // Page counters and chrome changes must not rebuild the PDF renderer.
+        if (_loadTimedOut)
+          _buildLoadError(
+            context,
+            'Loading took too long. Go back and reopen the file. If the '
+            'problem continues, the PDF may be damaged or unsupported.',
+          )
+        else
+          _documentSurface ??= FutureBuilder<bool>(
+            future: _fileExists,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              if (snapshot.hasError || snapshot.data != true) {
+                return _buildLoadError(
+                    context, 'The PDF file is unavailable or empty.');
+              }
+              final viewer = PdfViewer.file(
+                widget.item.path,
+                key: _viewerKey,
+                initialPageNumber: _initialPage > 0 ? _initialPage : 1,
+                controller: _pdfViewerController,
+                passwordProvider: () async =>
+                    mounted ? _showPasswordPrompt(context) : null,
+                params: PdfViewerParams(
+                  isVisible: renderVisible,
+                  imageCacheBudget: budget,
+                  behaviorControlParams: PdfViewerBehaviorControlParams(
+                    trailingPageLoadingDelay: const Duration(milliseconds: 250),
+                    partialImageLoadingDelay:
+                        Duration(milliseconds: lowPowerMode ? 150 : 90),
+                  ),
+                  onViewerReady: (document, controller) {
+                    if (!mounted) return;
+                    _loadWatchdog?.cancel();
+                    setState(() {
+                      _documentReady = true;
+                      _loadTimedOut = false;
+                      _pageCount = document.pages.length;
+                      _page = document.pages.isEmpty
+                          ? 1
+                          : (controller.pageNumber ?? 1)
+                              .clamp(1, document.pages.length);
+                    });
+                    _notifyTabSwipeEligibility();
+                    unawaited(_restoreProgressSafely(document, controller));
+                  },
+                  loadingBannerBuilder:
+                      (context, bytesDownloaded, totalBytes) =>
+                          const Center(child: CircularProgressIndicator()),
+                  errorBannerBuilder:
+                      (context, error, stackTrace, documentRef) {
+                    unawaited(AppLogger.error(
+                        'reader.render.failed', error, stackTrace));
+                    return _buildLoadError(
+                        context,
+                        'The file could not be read. It may be damaged, '
+                        'password-protected, or no longer accessible. '
+                        'Go back and try opening it again.');
+                  },
+                  backgroundColor: theme.colorScheme.surface,
+                  pageDropShadow: null,
+                  // InteractiveViewer's default fling stops quickly. Normal
+                  // scrolling physics lets fast swipes travel across pages.
+                  scrollPhysics: const BouncingScrollPhysics(),
+                  scrollPhysicsScale: const ClampingScrollPhysics(),
+                  scrollByMouseWheel: 1.0,
+                  interactionDelegateProvider: reducedMotion
+                      ? const PdfViewerScrollInteractionDelegateProviderInstant()
+                      : const PdfViewerScrollInteractionDelegateProviderPhysics(
+                          panFriction: 20,
+                          zoomFriction: 20,
+                        ),
+                  horizontalCacheExtent:
+                      _firstRenderSettled && _isHorizontalScroll
+                          ? preloadExtent
+                          : 0,
+                  verticalCacheExtent:
+                      _firstRenderSettled && !_isHorizontalScroll
+                          ? preloadExtent
+                          : 0,
+                  maxImageBytesCachedOnMemory: cacheMb * 1024 * 1024,
+                  onePassRenderingSizeThreshold: lowPowerMode ? 1200 : 1600,
+                  margin: 4.0,
+                  sizeDelegateProvider: const _ReaderSizeDelegateProvider(),
+                  pageAnchor: _layoutMode == ReaderLayoutMode.singlePage
+                      ? PdfPageAnchor.all
+                      : PdfPageAnchor.top,
+                  buildContextMenu: _buildSelectionContextMenu,
+                  textSelectionParams: PdfTextSelectionParams(
+                    enabled: _firstRenderSettled && !_drawingMode,
+                    enableSelectionHandles: true,
+                    showContextMenuAutomatically: true,
+                    // pdfrx's default triangular handles are very subtle on
+                    // scanned pages and can disappear into a dark page
+                    // filter. Keep the native selection behavior, but use a
+                    // high-contrast Android-style cursor that remains visible
+                    // in both themes.
+                    buildSelectionHandle: (context, anchor, state) =>
+                        _ArcSelectionHandle(
+                      color: theme.colorScheme.primary,
+                      anchor: anchor,
+                      state: state,
                     ),
-                    onViewerReady: (document, controller) {
-                      if (!mounted) return;
-                      _loadWatchdog?.cancel();
-                      setState(() {
-                        _documentReady = true;
-                        _loadTimedOut = false;
-                        _pageCount = document.pages.length;
-                        _page = document.pages.isEmpty
-                            ? 1
-                            : (controller.pageNumber ?? 1)
-                                .clamp(1, document.pages.length);
-                      });
-                      _notifyTabSwipeEligibility();
-                      unawaited(_restoreProgressSafely(document, controller));
+                    onTextSelectionChange: (selection) {
+                      _setTextSelection(selection);
                     },
-                    loadingBannerBuilder:
-                        (context, bytesDownloaded, totalBytes) =>
-                            const Center(child: CircularProgressIndicator()),
-                    errorBannerBuilder:
-                        (context, error, stackTrace, documentRef) {
-                      unawaited(AppLogger.error(
-                          'reader.render.failed', error, stackTrace));
-                      return _buildLoadError(
-                          context,
-                          'The file could not be read. It may be damaged, '
-                          'password-protected, or no longer accessible. '
-                          'Go back and try opening it again.');
-                    },
-                    backgroundColor: theme.colorScheme.surface,
-                    pageDropShadow: null,
-                    // InteractiveViewer's default fling stops quickly. Normal
-                    // scrolling physics lets fast swipes travel across pages.
-                    scrollPhysics: const BouncingScrollPhysics(),
-                    scrollPhysicsScale: const ClampingScrollPhysics(),
-                    scrollByMouseWheel: 1.0,
-                    interactionDelegateProvider: reducedMotion
-                        ? const PdfViewerScrollInteractionDelegateProviderInstant()
-                        : const PdfViewerScrollInteractionDelegateProviderPhysics(
-                            panFriction: 20,
-                            zoomFriction: 20,
-                          ),
-                    horizontalCacheExtent:
-                        _firstRenderSettled && _isHorizontalScroll
-                            ? preloadExtent
-                            : 0,
-                    verticalCacheExtent:
-                        _firstRenderSettled && !_isHorizontalScroll
-                            ? preloadExtent
-                            : 0,
-                    maxImageBytesCachedOnMemory: cacheMb * 1024 * 1024,
-                    onePassRenderingSizeThreshold: lowPowerMode ? 1200 : 1600,
-                    margin: 4.0,
-                    sizeDelegateProvider:
-                        const PdfViewerSizeDelegateProviderLegacy(maxScale: 8),
-                    pageAnchor: _layoutMode == ReaderLayoutMode.singlePage
-                        ? PdfPageAnchor.all
-                        : PdfPageAnchor.top,
-                    buildContextMenu: _buildSelectionContextMenu,
-                    textSelectionParams: PdfTextSelectionParams(
-                      enabled: _firstRenderSettled && !_drawingMode,
-                      enableSelectionHandles: true,
-                      showContextMenuAutomatically: true,
-                      // pdfrx's default triangular handles are very subtle on
-                      // scanned pages and can disappear into a dark page
-                      // filter. Keep the native selection behavior, but use a
-                      // high-contrast Android-style cursor that remains visible
-                      // in both themes.
-                      buildSelectionHandle: (context, anchor, state) =>
-                          _ArcSelectionHandle(
-                        color: theme.colorScheme.primary,
-                        anchor: anchor,
-                        state: state,
-                      ),
-                      onTextSelectionChange: (selection) {
-                        _setTextSelection(selection);
-                      },
-                    ),
-                    matchTextColor:
-                        theme.colorScheme.primary.withValues(alpha: 0.16),
-                    activeMatchTextColor:
-                        theme.colorScheme.primary.withValues(alpha: 0.32),
-                    layoutPages: _layoutMode == ReaderLayoutMode.twoPage
-                        ? _twoPageLayout
-                        : (_isHorizontalScroll ||
-                                _layoutMode == ReaderLayoutMode.singlePage)
-                            ? (pages, params) {
-                                final height = pages.fold(
-                                        0.0,
-                                        (prev, page) => prev > page.height
-                                            ? prev
-                                            : page.height) +
-                                    params.margin * 2;
-                                final pageLayouts = <Rect>[];
-                                double x = params.margin;
-                                for (final page in pages) {
-                                  pageLayouts.add(Rect.fromLTWH(
-                                    x,
-                                    (height - page.height) / 2,
-                                    page.width,
-                                    page.height,
-                                  ));
-                                  x += page.width + params.margin;
-                                }
-                                return PdfPageLayout(
-                                    pageLayouts: pageLayouts,
-                                    documentSize: Size(x, height));
+                  ),
+                  matchTextColor:
+                      theme.colorScheme.primary.withValues(alpha: 0.16),
+                  activeMatchTextColor:
+                      theme.colorScheme.primary.withValues(alpha: 0.32),
+                  layoutPages: _layoutMode == ReaderLayoutMode.twoPage
+                      ? _twoPageLayout
+                      : (_isHorizontalScroll ||
+                              _layoutMode == ReaderLayoutMode.singlePage)
+                          ? (pages, params) {
+                              final height = pages.fold(
+                                      0.0,
+                                      (prev, page) => prev > page.height
+                                          ? prev
+                                          : page.height) +
+                                  params.margin * 2;
+                              final pageLayouts = <Rect>[];
+                              double x = params.margin;
+                              for (final page in pages) {
+                                pageLayouts.add(Rect.fromLTWH(
+                                  x,
+                                  (height - page.height) / 2,
+                                  page.width,
+                                  page.height,
+                                ));
+                                x += page.width + params.margin;
                               }
-                            : null,
-                    pagePaintCallbacks: [
-                      if (_textSearcher case final searcher?)
-                        searcher.pageTextMatchPaintCallback,
-                      _paintAnnotations,
-                    ],
-                    pageOverlaysBuilder: _drawingMode
-                        ? (context, pageRect, page) => [
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onPanStart: (details) {
-                                  setState(() {
-                                    _inkPage = page.pageNumber;
-                                    _inkPoints = [details.localPosition];
-                                  });
-                                },
-                                onPanUpdate: (details) => setState(() {
-                                  _inkPoints = [
-                                    ..._inkPoints,
-                                    details.localPosition
-                                  ];
-                                }),
-                                onPanEnd: (_) => _finishInk(page, pageRect),
-                                child: CustomPaint(
-                                  painter: _InkPainter(
-                                    points: _inkPage == page.pageNumber
-                                        ? _inkPoints
-                                        : const [],
-                                    color: Color(_annotationColor),
-                                  ),
-                                  child: const SizedBox.expand(),
+                              return PdfPageLayout(
+                                  pageLayouts: pageLayouts,
+                                  documentSize: Size(x, height));
+                            }
+                          : null,
+                  pagePaintCallbacks: [
+                    if (_textSearcher case final searcher?)
+                      searcher.pageTextMatchPaintCallback,
+                    _paintAnnotations,
+                  ],
+                  pageOverlaysBuilder: _drawingMode
+                      ? (context, pageRect, page) => [
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onPanStart: (details) {
+                                setState(() {
+                                  _inkPage = page.pageNumber;
+                                  _inkPoints = [details.localPosition];
+                                });
+                              },
+                              onPanUpdate: (details) => setState(() {
+                                _inkPoints = [
+                                  ..._inkPoints,
+                                  details.localPosition
+                                ];
+                              }),
+                              onPanEnd: (_) => _finishInk(page, pageRect),
+                              child: CustomPaint(
+                                painter: _InkPainter(
+                                  points: _inkPage == page.pageNumber
+                                      ? _inkPoints
+                                      : const [],
+                                  color: Color(_annotationColor),
                                 ),
+                                child: const SizedBox.expand(),
                               ),
-                            ]
-                        : null,
-                    viewerOverlayBuilder: (context, size, handleLinkTap) => [
-                      // Keep the visual tap layer pointer-transparent to the
-                      // PDF engine. A full-screen GestureDetector competes with
-                      // text selection, panning, and pinch-to-zoom in Flutter's
-                      // gesture arena.
-                      PdfOverlayInteractionRegion(
-                        onTap: (details) {
-                          if (!handleLinkTap(details.localPosition)) {
-                            _toggleToolbar();
-                          }
-                          return true;
-                        },
-                        child: SizedBox(width: size.width, height: size.height),
-                      ),
-                    ],
-                  ),
-                );
-
-                final selectionColor = _pdfDarkMode
-                    ? const Color(0xFFFFC107).withValues(alpha: 0.42)
-                    : theme.colorScheme.primary.withValues(alpha: 0.34);
-                final themedViewer = Theme(
-                  data: theme.copyWith(
-                    textSelectionTheme: theme.textSelectionTheme.copyWith(
-                      selectionColor: selectionColor,
-                      selectionHandleColor: theme.colorScheme.primary,
+                            ),
+                          ]
+                      : null,
+                  viewerOverlayBuilder: (context, size, handleLinkTap) => [
+                    // Keep the visual tap layer pointer-transparent to the
+                    // PDF engine. A full-screen GestureDetector competes with
+                    // text selection, panning, and pinch-to-zoom in Flutter's
+                    // gesture arena.
+                    PdfOverlayInteractionRegion(
+                      onTap: (details) {
+                        if (!handleLinkTap(details.localPosition)) {
+                          _toggleToolbar();
+                        }
+                        return true;
+                      },
+                      child: SizedBox(width: size.width, height: size.height),
                     ),
-                  ),
-                  child: viewer,
-                );
-                return RepaintBoundary(
-                  child: RotatedBox(
-                    quarterTurns: _rotationQuarterTurns,
-                    child: _pdfDarkMode
-                        ? ColorFiltered(
-                            colorFilter: const ColorFilter.matrix([
-                              -0.333,
-                              -0.333,
-                              -0.333,
-                              0,
-                              255,
-                              -0.333,
-                              -0.333,
-                              -0.333,
-                              0,
-                              255,
-                              -0.333,
-                              -0.333,
-                              -0.333,
-                              0,
-                              255,
-                              0,
-                              0,
-                              0,
-                              1,
-                              0,
-                            ]),
-                            child: themedViewer,
-                          )
-                        : themedViewer,
-                  ),
-                );
-              },
-            ),
+                  ],
+                ),
+              );
 
+              final selectionColor = _pdfDarkMode
+                  ? const Color(0xFFFFC107).withValues(alpha: 0.42)
+                  : theme.colorScheme.primary.withValues(alpha: 0.34);
+              final themedViewer = Theme(
+                data: theme.copyWith(
+                  textSelectionTheme: theme.textSelectionTheme.copyWith(
+                    selectionColor: selectionColor,
+                    selectionHandleColor: theme.colorScheme.primary,
+                  ),
+                ),
+                child: viewer,
+              );
+              return RepaintBoundary(
+                child: RotatedBox(
+                  quarterTurns: _rotationQuarterTurns,
+                  child: _pdfDarkMode
+                      ? ColorFiltered(
+                          colorFilter: const ColorFilter.matrix([
+                            -0.333,
+                            -0.333,
+                            -0.333,
+                            0,
+                            255,
+                            -0.333,
+                            -0.333,
+                            -0.333,
+                            0,
+                            255,
+                            -0.333,
+                            -0.333,
+                            -0.333,
+                            0,
+                            255,
+                            0,
+                            0,
+                            0,
+                            1,
+                            0,
+                          ]),
+                          child: themedViewer,
+                        )
+                      : themedViewer,
+                ),
+              );
+            },
+          ),
+
+        Positioned(
+          top: MediaQuery.paddingOf(context).top + 8,
+          left: 12,
+          right: 12,
+          child: ArcContentWidth(
+            maxWidth: 800,
+            child: _buildChrome(
+              reducedMotion: reducedMotion,
+              offset: const Offset(0, -1.5),
+              child: _FrostedBar(
+                useBlur: isBlurEnabled,
+                useLiquidGlass: isLiquidGlass,
+                child: _isSearching
+                    ? _buildSearchBar()
+                    : _buildReaderHeader(ready),
+              ),
+            ),
+          ),
+        ),
+        if (!_isSearching && _textSelection?.hasSelectedText != true)
           Positioned(
-            top: MediaQuery.paddingOf(context).top + 8,
+            bottom: MediaQuery.viewPaddingOf(context).bottom + 12,
             left: 12,
             right: 12,
             child: ArcContentWidth(
-              maxWidth: 800,
+              maxWidth: 640,
               child: _buildChrome(
                 reducedMotion: reducedMotion,
-                offset: const Offset(0, -1.5),
+                offset: const Offset(0, 1.5),
                 child: _FrostedBar(
                   useBlur: isBlurEnabled,
                   useLiquidGlass: isLiquidGlass,
-                  child: _isSearching
-                      ? _buildSearchBar()
-                      : _buildReaderHeader(ready),
+                  child: _buildPageBar(ready),
                 ),
               ),
             ),
           ),
-          if (!_isSearching && _textSelection?.hasSelectedText != true)
-            Positioned(
-              bottom: MediaQuery.viewPaddingOf(context).bottom + 12,
-              left: 12,
-              right: 12,
-              child: ArcContentWidth(
-                maxWidth: 640,
-                child: _buildChrome(
-                  reducedMotion: reducedMotion,
-                  offset: const Offset(0, 1.5),
-                  child: _FrostedBar(
-                    useBlur: isBlurEnabled,
-                    useLiquidGlass: isLiquidGlass,
-                    child: _buildPageBar(ready),
-                  ),
-                ),
-              ),
-            ),
-          if (_textSelection?.hasSelectedText == true && !_isSearching)
-            Positioned(
-              bottom: MediaQuery.viewPaddingOf(context).bottom + 12,
-              left: 12,
-              right: 12,
-              child:
-                  ArcContentWidth(maxWidth: 400, child: _buildSelectionBar()),
-            ),
+        if (_textSelection?.hasSelectedText == true && !_isSearching)
+          Positioned(
+            bottom: MediaQuery.viewPaddingOf(context).bottom + 12,
+            left: 12,
+            right: 12,
+            child: ArcContentWidth(maxWidth: 400, child: _buildSelectionBar()),
+          ),
+      ],
+    );
+    return Scaffold(
+      backgroundColor: theme.colorScheme.surface,
+      body: Row(
+        children: [
+          Expanded(child: reader),
+          if (ready && _usesReaderPanel && _readerPanel != null)
+            _buildReaderPanel(_readerPanel!),
         ],
       ),
     );
@@ -1916,90 +1953,98 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
   }
 
   Future<void> _showBookmarks() async {
-    final repository = ref.read(readingProgressRepositoryProvider);
+    if (_usesReaderPanel) {
+      setState(() => _readerPanel = _ReaderPanel.bookmarks);
+      return;
+    }
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (sheetContext) {
-        return StatefulBuilder(builder: (context, setSheetState) {
-          final bookmarks = repository.getBookmarks(widget.item.path);
-          return SafeArea(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(context).height * 0.75),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ListTile(
-                    title: const Text('Bookmarks'),
-                    subtitle: Text('${bookmarks.length} saved locations'),
-                    trailing: IconButton(
-                      tooltip: 'Bookmark current page',
-                      icon: const Icon(ArcIcons.bookmark),
-                      onPressed: () async {
-                        final label = await _askForText(
-                          title: 'Name bookmark',
-                          label: 'Bookmark name',
-                        );
-                        if (label == null || label.trim().isEmpty) return;
-                        final next = [
-                          ...bookmarks,
-                          ReadingBookmark(
-                            id: '${DateTime.now().microsecondsSinceEpoch}',
-                            page: _page,
-                            label: label.trim(),
-                            createdAt: DateTime.now(),
-                          ),
-                        ];
-                        await repository.saveBookmarks(widget.item.path, next);
-                        setSheetState(() {});
-                      },
-                    ),
-                  ),
-                  if (bookmarks.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(24, 12, 24, 28),
-                      child: Text('Save pages you want to find quickly later.'),
-                    )
-                  else
-                    Flexible(
-                      child: ListView.builder(
-                        shrinkWrap: true,
-                        itemCount: bookmarks.length,
-                        itemBuilder: (context, index) {
-                          final bookmark = bookmarks[index];
-                          return ListTile(
-                            leading: const Icon(ArcIcons.bookmarkSelected),
-                            title: Text(bookmark.label),
-                            subtitle: Text('Page ${bookmark.page}'),
-                            onTap: () {
-                              Navigator.pop(sheetContext);
-                              _goToPage(bookmark.page);
-                            },
-                            trailing: IconButton(
-                              tooltip: 'Delete bookmark',
-                              icon: const Icon(ArcIcons.remove),
-                              onPressed: () async {
-                                final next = bookmarks
-                                    .where((item) => item.id != bookmark.id)
-                                    .toList();
-                                await repository.saveBookmarks(
-                                    widget.item.path, next);
-                                setSheetState(() {});
-                              },
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          );
-        });
-      },
+      builder: (context) => _buildBookmarkPanel(
+        onNavigate: () => Navigator.pop(context),
+      ),
     );
+  }
+
+  Widget _buildBookmarkPanel({VoidCallback? onNavigate}) {
+    final repository = ref.read(readingProgressRepositoryProvider);
+    return StatefulBuilder(builder: (context, setPanelState) {
+      final bookmarks = repository.getBookmarks(widget.item.path);
+      return SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.75),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: onNavigate == null ? null : const Text('Bookmarks'),
+                subtitle: Text('${bookmarks.length} saved locations'),
+                trailing: IconButton(
+                  tooltip: 'Bookmark current page',
+                  icon: const Icon(ArcIcons.bookmark),
+                  onPressed: () async {
+                    final label = await _askForText(
+                      title: 'Name bookmark',
+                      label: 'Bookmark name',
+                    );
+                    if (label == null || label.trim().isEmpty) return;
+                    final next = [
+                      ...bookmarks,
+                      ReadingBookmark(
+                        id: '${DateTime.now().microsecondsSinceEpoch}',
+                        page: _page,
+                        label: label.trim(),
+                        createdAt: DateTime.now(),
+                      ),
+                    ];
+                    await repository.saveBookmarks(widget.item.path, next);
+                    if (context.mounted) setPanelState(() {});
+                  },
+                ),
+              ),
+              if (bookmarks.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(24, 12, 24, 28),
+                  child: Text('Save pages you want to find quickly later.'),
+                )
+              else
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: bookmarks.length,
+                    itemBuilder: (context, index) {
+                      final bookmark = bookmarks[index];
+                      return ListTile(
+                        leading: const Icon(ArcIcons.bookmarkSelected),
+                        title: Text(bookmark.label),
+                        subtitle: Text('Page ${bookmark.page}'),
+                        onTap: () {
+                          onNavigate?.call();
+                          _goToPage(bookmark.page);
+                        },
+                        trailing: IconButton(
+                          tooltip: 'Delete bookmark',
+                          icon: const Icon(ArcIcons.remove),
+                          onPressed: () async {
+                            final next = bookmarks
+                                .where((item) => item.id != bookmark.id)
+                                .toList();
+                            await repository.saveBookmarks(
+                                widget.item.path, next);
+                            if (context.mounted) setPanelState(() {});
+                          },
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    });
   }
 
   Future<void> _showReadingSettings() async {
@@ -2409,8 +2454,162 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     );
   }
 
+  bool get _usesReaderPanel => MediaQuery.sizeOf(context).width >= 900;
+
+  Widget _buildReaderPanel(_ReaderPanel panel) {
+    final theme = Theme.of(context);
+    final title = switch (panel) {
+      _ReaderPanel.pages => 'Pages',
+      _ReaderPanel.bookmarks => 'Bookmarks',
+      _ReaderPanel.outline => 'Document outline',
+      _ReaderPanel.search => 'Search results',
+    };
+    final searcher = _textSearcher;
+    return SizedBox(
+      width: 292,
+      child: Material(
+        color: theme.colorScheme.surfaceContainerLow,
+        child: SafeArea(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ListTile(
+                title: Text(title),
+                trailing: IconButton(
+                  tooltip: 'Close reader panel',
+                  icon: const Icon(ArcIcons.close),
+                  onPressed: () => setState(() => _readerPanel = null),
+                ),
+              ),
+              Expanded(
+                key: ValueKey(panel),
+                child: switch (panel) {
+                  _ReaderPanel.pages => _pageThumbnailGrid(),
+                  _ReaderPanel.bookmarks => _buildBookmarkPanel(),
+                  _ReaderPanel.outline => ListView.builder(
+                      itemCount: _readerOutline.length,
+                      itemBuilder: (context, index) => ArcOutlineNode(
+                        node: _readerOutline[index],
+                        level: 0,
+                        onTap: _goToPage,
+                      ),
+                    ),
+                  _ReaderPanel.search when searcher != null =>
+                    ReaderSearchResults(
+                      searcher: searcher,
+                      query: _searchController.text,
+                      onSelected: (match) =>
+                          _selectSearchResult(searcher, match),
+                    ),
+                  _ReaderPanel.search => const SizedBox.shrink(),
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _pageThumbnailGrid({
+    ScrollController? controller,
+    VoidCallback? onSelected,
+  }) {
+    final theme = Theme.of(context);
+    return GridView.builder(
+      controller: controller,
+      padding: EdgeInsets.fromLTRB(
+          12, 8, 12, MediaQuery.paddingOf(context).bottom + 20),
+      scrollCacheExtent: const ScrollCacheExtent.pixels(200.0),
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 180,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 12,
+        childAspectRatio: 0.7,
+      ),
+      itemCount: _pageCount,
+      itemBuilder: (context, index) {
+        final pageNum = index + 1;
+        return Semantics(
+          button: true,
+          selected: _page == pageNum,
+          label: 'Page $pageNum',
+          child: Material(
+            color: theme.colorScheme.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(ArcColors.buttonRadius),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () {
+                onSelected?.call();
+                _goToPage(pageNum);
+              },
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(ArcColors.buttonRadius),
+                  border: Border.all(
+                    color: _page == pageNum
+                        ? theme.colorScheme.onSurface
+                        : theme.colorScheme.outlineVariant
+                            .withValues(alpha: 0.5),
+                    width: _page == pageNum ? 2 : 1,
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (_pdfViewerController.isReady)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 10, 10, 34),
+                        child: RepaintBoundary(
+                          child: PdfPageView(
+                            document: _pdfViewerController.document,
+                            pageNumber: pageNum,
+                          ),
+                        ),
+                      ),
+                    Positioned(
+                      bottom: 8,
+                      left: 8,
+                      right: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: _page == pageNum
+                              ? theme.colorScheme.onSurface
+                              : theme.colorScheme.surfaceContainerHigh,
+                          borderRadius:
+                              BorderRadius.circular(ArcColors.pillRadius),
+                        ),
+                        child: Text(
+                          '$pageNum',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: _page == pageNum
+                                ? theme.colorScheme.surface
+                                : theme.colorScheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> _showThumbnails() async {
     _logReader('pages.open');
+    if (_usesReaderPanel) {
+      setState(() => _readerPanel = _ReaderPanel.pages);
+      return;
+    }
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -2471,99 +2670,9 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                   ),
                   const SizedBox(height: 8),
                   Expanded(
-                    child: GridView.builder(
+                    child: _pageThumbnailGrid(
                       controller: scrollController,
-                      padding: EdgeInsets.fromLTRB(20, 12, 20,
-                          MediaQuery.paddingOf(context).bottom + 20),
-                      scrollCacheExtent: const ScrollCacheExtent.pixels(200.0),
-                      gridDelegate:
-                          const SliverGridDelegateWithMaxCrossAxisExtent(
-                        maxCrossAxisExtent: 180,
-                        crossAxisSpacing: 12,
-                        mainAxisSpacing: 12,
-                        childAspectRatio: 0.7,
-                      ),
-                      itemCount: _pageCount,
-                      itemBuilder: (context, index) {
-                        final pageNum = index + 1;
-                        return Semantics(
-                          button: true,
-                          selected: _page == pageNum,
-                          label: 'Page $pageNum',
-                          child: Material(
-                            color: theme.colorScheme.surfaceContainerHigh,
-                            borderRadius:
-                                BorderRadius.circular(ArcColors.buttonRadius),
-                            clipBehavior: Clip.antiAlias,
-                            child: InkWell(
-                              onTap: () {
-                                Navigator.of(context).pop();
-                                _goToPage(pageNum);
-                              },
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(
-                                      ArcColors.buttonRadius),
-                                  border: Border.all(
-                                    color: _page == pageNum
-                                        ? theme.colorScheme.onSurface
-                                        : theme.colorScheme.outlineVariant
-                                            .withValues(alpha: 0.5),
-                                    width: _page == pageNum ? 2 : 1,
-                                  ),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    if (_pdfViewerController.isReady)
-                                      Padding(
-                                        padding: const EdgeInsets.fromLTRB(
-                                            10, 10, 10, 34),
-                                        child: RepaintBoundary(
-                                          child: PdfPageView(
-                                            document:
-                                                _pdfViewerController.document,
-                                            pageNumber: pageNum,
-                                          ),
-                                        ),
-                                      ),
-                                    Positioned(
-                                      bottom: 8,
-                                      left: 8,
-                                      right: 8,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 6, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: _page == pageNum
-                                              ? theme.colorScheme.onSurface
-                                              : theme.colorScheme
-                                                  .surfaceContainerHigh,
-                                          borderRadius: BorderRadius.circular(
-                                              ArcColors.pillRadius),
-                                        ),
-                                        child: Text(
-                                          '$pageNum',
-                                          textAlign: TextAlign.center,
-                                          style: theme.textTheme.labelMedium
-                                              ?.copyWith(
-                                            color: _page == pageNum
-                                                ? theme.colorScheme.surface
-                                                : theme.colorScheme
-                                                    .onSurfaceVariant,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        );
-                      },
+                      onSelected: () => Navigator.of(context).pop(),
                     ),
                   ),
                 ],
@@ -2638,6 +2747,13 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
       return;
     }
 
+    if (_usesReaderPanel) {
+      setState(() {
+        _readerOutline = outline;
+        _readerPanel = _ReaderPanel.outline;
+      });
+      return;
+    }
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -2822,6 +2938,91 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
           ),
         );
       },
+    );
+  }
+}
+
+class _ReaderSizeDelegateProvider extends PdfViewerSizeDelegateProviderLegacy {
+  const _ReaderSizeDelegateProvider();
+
+  @override
+  PdfViewerSizeDelegate create() => _ReaderSizeDelegate(this);
+}
+
+class _ReaderSizeDelegate extends PdfViewerSizeDelegateLegacy {
+  _ReaderSizeDelegate(_ReaderSizeDelegateProvider provider)
+      : super(
+          minScale: provider.minScale,
+          maxScale: provider.maxScale,
+          useAlternativeFitScaleAsMinScale:
+              provider.useAlternativeFitScaleAsMinScale,
+          onePassRenderingScaleThreshold:
+              provider.onePassRenderingScaleThreshold,
+          calculateInitialZoom: provider.calculateInitialZoom,
+        );
+
+  PdfViewerController? _viewer;
+
+  @override
+  void init(PdfViewerController controller) {
+    super.init(controller);
+    _viewer = controller;
+  }
+
+  @override
+  void dispose() {
+    _viewer = null;
+    super.dispose();
+  }
+
+  @override
+  void onLayoutUpdate({
+    required PdfViewerLayoutSnapshot oldState,
+    required PdfViewerLayoutSnapshot newState,
+    required double currentZoom,
+    required Rect oldVisibleRect,
+    required int? anchorPageNumber,
+    required bool isLayoutChanged,
+    required bool isViewSizeChanged,
+  }) {
+    final viewer = _viewer;
+    final oldPages = oldState.layout?.pageLayouts;
+    final newPages = newState.layout?.pageLayouts;
+    final index = (anchorPageNumber ?? 0) - 1;
+    if (isViewSizeChanged &&
+        viewer != null &&
+        oldPages != null &&
+        newPages != null &&
+        index >= 0 &&
+        index < oldPages.length &&
+        index < newPages.length &&
+        !oldPages[index].isEmpty &&
+        !newPages[index].isEmpty &&
+        !oldVisibleRect.isEmpty) {
+      final oldPage = oldPages[index];
+      final newPage = newPages[index];
+      final oldCenter = oldVisibleRect.center;
+      final center = Offset(
+        newPage.left +
+            (oldCenter.dx - oldPage.left) * newPage.width / oldPage.width,
+        newPage.top +
+            (oldCenter.dy - oldPage.top) * newPage.height / oldPage.height,
+      );
+      final zoom = currentZoom == oldState.minScale
+          ? newState.minScale
+          : math.max(currentZoom, newState.minScale);
+      unawaited(viewer.goTo(viewer.calcMatrixFor(center, zoom: zoom),
+          duration: Duration.zero));
+      return;
+    }
+    super.onLayoutUpdate(
+      oldState: oldState,
+      newState: newState,
+      currentZoom: currentZoom,
+      oldVisibleRect: oldVisibleRect,
+      anchorPageNumber: anchorPageNumber,
+      isLayoutChanged: isLayoutChanged,
+      isViewSizeChanged: isViewSizeChanged,
     );
   }
 }

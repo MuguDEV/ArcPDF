@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
@@ -37,7 +38,7 @@ typedef ConversionLine = ({String text, Rect bounds});
 typedef ReadingBlock = ({String text, int heading, bool code});
 
 abstract final class ConversionService {
-  static final _ocr = ReflowOcrService();
+  static final _ocr = ReflowOcrService.shared;
   static const _maxWebBytes = 4 * 1024 * 1024;
 
   static Uri? webUri(String input) {
@@ -146,20 +147,13 @@ abstract final class ConversionService {
     return blocks;
   }
 
-  static Future<pw.Font?> _font() async {
-    final systemFont = File('/system/fonts/Roboto-Regular.ttf');
-    if (Platform.isAndroid && await systemFont.exists()) {
-      return pw.Font.ttf(ByteData.sublistView(await systemFont.readAsBytes()));
-    }
-    return null;
-  }
-
   static Future<Uint8List> notesPdf(List<ReadingBlock> blocks,
       {required bool numbers}) async {
     if (!blocks.any((block) => block.text.trim().isNotEmpty)) {
       throw const FormatException('Enter some text to convert.');
     }
-    final font = await _font();
+    final fonts = _ConversionFonts();
+    await fonts.prepare(blocks.map((block) => block.text));
     final document = pw.Document();
     var line = 0;
     document.addPage(pw.MultiPage(
@@ -171,7 +165,8 @@ abstract final class ConversionService {
               numbers && block.code ? '${++line}  $text' : text,
               overflow: pw.TextOverflow.span,
               style: pw.TextStyle(
-                font: font ?? (block.code ? pw.Font.courier() : null),
+                font: block.code ? pw.Font.courier() : null,
+                fontFallback: fonts.fallback,
                 fontSize: block.heading == 0
                     ? 10
                     : math.max(12, 23 - block.heading * 2).toDouble(),
@@ -378,7 +373,7 @@ abstract final class ConversionService {
     required Map<int, List<ConversionLine>> recognized,
   }) async {
     final output = pw.Document();
-    final font = await _font();
+    final fonts = _ConversionFonts();
     for (final number in pages) {
       final page = source.pages[number - 1];
       final scale = math.min(2.0, 3400 / math.max(page.width, page.height));
@@ -405,6 +400,8 @@ abstract final class ConversionService {
         image.dispose();
       }
       final lines = recognized[number] ?? await pageLines(page);
+      await fonts.prepare(lines.map((line) => line.text));
+      final fallback = fonts.fallback;
       output.addPage(pw.Page(
         pageFormat: pdf.PdfPageFormat(page.width, page.height),
         margin: pw.EdgeInsets.zero,
@@ -418,7 +415,7 @@ abstract final class ConversionService {
                 top: line.bounds.top.clamp(0, page.height).toDouble(),
                 child: pw.Text(line.text,
                     style: pw.TextStyle(
-                      font: font,
+                      fontFallback: fallback,
                       fontSize: line.bounds.height.clamp(2, 70).toDouble(),
                       renderingMode: pdf.PdfTextRenderingMode.invisible,
                     )),
@@ -427,5 +424,47 @@ abstract final class ConversionService {
       ));
     }
     return output.save();
+  }
+}
+
+/// Load only the fallback fonts needed by the current export. Identify missing
+/// glyphs before saving so the user never receives a silently shortened PDF.
+class _ConversionFonts {
+  static const _directory = 'assets/fonts/conversion';
+  final _fonts = <String, ({pw.Font font, Set<int> runes})>{};
+
+  List<pw.Font> get fallback => [for (final entry in _fonts.values) entry.font];
+
+  Future<void> prepare(Iterable<String> text) async {
+    final missing = <int>{
+      for (final line in text)
+        for (final rune in line.runes)
+          if (rune > 0x7e &&
+              rune != 0xfe0e &&
+              rune != 0xfe0f &&
+              !_fonts.values.any((font) => font.runes.contains(rune)))
+            rune,
+    };
+    if (missing.isEmpty) return;
+
+    for (final file in [
+      if (missing.any((rune) => rune >= 0x0900 && rune <= 0x097f))
+        'NotoSansDevanagari-Regular.ttf',
+      if (missing.any((rune) => rune >= 0x0b80 && rune <= 0x0bff))
+        'NotoSansTamil-Regular.ttf',
+      if (missing.any((rune) => rune >= 0x2e80 && rune <= 0xffef))
+        'ArcPdfCjk-Regular.ttf',
+      'NotoSans-Regular.ttf',
+    ]) {
+      if (_fonts.containsKey(file)) continue;
+      final bytes = await rootBundle.load('$_directory/$file');
+      final parser = pdf.TtfParser(bytes);
+      final coverage = parser.charToGlyphIndexMap.keys.toSet();
+      missing.removeAll(coverage);
+      _fonts[file] = (font: pw.Font.ttf(bytes), runes: coverage);
+      if (missing.isEmpty) return;
+    }
+    final character = missing.first.toRadixString(16).toUpperCase();
+    throw FormatException('The PDF export font does not cover U+$character.');
   }
 }

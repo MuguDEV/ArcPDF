@@ -149,6 +149,7 @@ class UpdaterService {
   }) async {
     http.Client? connection = client;
     Directory? staging;
+    final timer = Stopwatch()..start();
     try {
       connection ??= http.Client();
       final apks = release.assets
@@ -160,27 +161,63 @@ class UpdaterService {
         return name.contains('universal') ||
             (!name.contains('arm') && !name.contains('x86'));
       }, orElse: () => apks.first);
-      final response =
-          await connection.get(_httpsUri(asset.url)).timeout(timeout);
-      if (response.statusCode != HttpStatus.ok) {
-        throw HttpException('APK download failed (${response.statusCode})');
+      final response = await connection
+          .send(http.Request('GET', _httpsUri(asset.url)))
+          .timeout(timeout);
+      final chunks = StreamIterator<List<int>>(response.stream);
+      try {
+        if (response.statusCode != HttpStatus.ok) {
+          throw HttpException('APK download failed (${response.statusCode})');
+        }
+        final expected = asset.size ?? response.contentLength;
+        const maximumBytes = 512 * 1024 * 1024;
+        if (expected != null && (expected < 4 || expected > maximumBytes)) {
+          throw const FormatException('Unexpected APK size');
+        }
+        final root = directory ?? await getTemporaryDirectory();
+        await _pruneDownloads(root);
+        staging = await root.createTemp('arcpdf_update_');
+        final partial = File(p.join(staging.path, 'ArcPDF_Update.apk.part'));
+        final output = await partial.open(mode: FileMode.write);
+        final signature = <int>[];
+        var received = 0;
+        try {
+          while (true) {
+            final remaining = timeout - timer.elapsed;
+            if (remaining <= Duration.zero) {
+              throw TimeoutException('APK download timed out', timeout);
+            }
+            if (!await chunks.moveNext().timeout(remaining)) break;
+            final chunk = chunks.current;
+            received += chunk.length;
+            if (received > (expected ?? maximumBytes)) {
+              throw const FormatException('Unexpected APK size');
+            }
+            if (signature.length < 4) {
+              signature.addAll(chunk.take(4 - signature.length));
+              if (signature.length == 4 &&
+                  (signature[0] != 0x50 ||
+                      signature[1] != 0x4b ||
+                      signature[2] != 0x03 ||
+                      signature[3] != 0x04)) {
+                throw const FormatException(
+                    'Downloaded file is not an APK archive');
+              }
+            }
+            await output.writeFrom(chunk);
+          }
+          if (signature.length < 4 ||
+              (expected != null && received != expected)) {
+            throw const FormatException('APK download is incomplete');
+          }
+          await output.flush();
+        } finally {
+          await output.close();
+        }
+        return await partial.rename(p.join(staging.path, 'ArcPDF_Update.apk'));
+      } finally {
+        await chunks.cancel();
       }
-      final bytes = response.bodyBytes;
-      if (bytes.length < 4 ||
-          bytes[0] != 0x50 ||
-          bytes[1] != 0x4b ||
-          bytes[2] != 0x03 ||
-          bytes[3] != 0x04) {
-        throw const FormatException('Downloaded file is not an APK archive');
-      }
-      if (asset.size != null && bytes.length != asset.size) {
-        throw const FormatException('APK download is incomplete');
-      }
-      final root = directory ?? await getTemporaryDirectory();
-      staging = await root.createTemp('arcpdf_update_');
-      final partial = File(p.join(staging.path, 'ArcPDF_Update.apk.part'));
-      await partial.writeAsBytes(bytes, flush: true);
-      return await partial.rename(p.join(staging.path, 'ArcPDF_Update.apk'));
     } catch (_) {
       if (staging != null) {
         try {
@@ -192,6 +229,25 @@ class UpdaterService {
       rethrow;
     } finally {
       if (client == null) connection?.close();
+    }
+  }
+
+  static Future<void> _pruneDownloads(Directory root) async {
+    final cutoff = DateTime.now().subtract(const Duration(days: 2));
+    try {
+      await for (final entry in root.list(followLinks: false)) {
+        if (entry is Directory &&
+            p.basename(entry.path).startsWith('arcpdf_update_') &&
+            (await entry.stat()).modified.isBefore(cutoff)) {
+          try {
+            await entry.delete(recursive: true);
+          } on FileSystemException {
+            // A concurrent cleanup may already have removed it.
+          }
+        }
+      }
+    } on FileSystemException {
+      // Cache maintenance must not prevent an update.
     }
   }
 

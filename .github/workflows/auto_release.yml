@@ -268,6 +268,13 @@ jobs:
             --build-name="$VERSION" --build-number="$BUILD_NUMBER"
           echo "seconds=$SECONDS" >> "$GITHUB_OUTPUT"
 
+      - name: Restore APK size baseline
+        uses: actions/cache/restore@v4
+        with:
+          path: .arc-build/apk-size.json
+          key: apk-size-v1-release-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: apk-size-v1-release-${{ github.ref_name }}-
+
       - name: Summarize APK sizes and build caches
         shell: bash
         env:
@@ -295,7 +302,10 @@ jobs:
             echo
             echo "Gradle restore and build details are in the setup-gradle summary."
             echo
-            python3 tool/apk_packaging_report.py build/app/outputs/flutter-apk/*.apk
+            python3 tool/apk_packaging_report.py build/app/outputs/flutter-apk/*.apk \
+              --baseline .arc-build/apk-size.json \
+              --snapshot .arc-build/apk-size.json \
+              --revision "$GITHUB_SHA"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build signed Android App Bundle
@@ -351,6 +361,12 @@ jobs:
             build/symbols/**
           if-no-files-found: error
           retention-days: 30
+      - name: Save APK size baseline
+        uses: actions/cache/save@v4
+        with:
+          path: .arc-build/apk-size.json
+          key: apk-size-v1-release-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+
 
   validate:
     name: Validate release files

@@ -407,6 +407,15 @@ python3 -m unittest discover -s tool/tests
 git diff --check
 ```
 
+The [Preview APK workflow](https://github.com/MuguDEV/ArcPDF/actions/workflows/preview.yml)
+and the release build report each APK's size, its change from the previous build
+with the same configuration, and the largest ZIP entry changes. A gain of
+512 KiB or more is highlighted in the Actions log.
+
+On wide screens, the reader opens thumbnails, bookmarks, the document outline,
+and search results in a side panel. Organize Pages opens in a grid with a larger
+preview and can switch to a drag-and-drop list.
+
 Run the native scanner benchmark with:
 
 ```bash

@@ -83,7 +83,8 @@ pub(super) fn run(
         }
     }
 
-    let api = pdfium()?;
+    let guard = super::lock_pdfium(record)?;
+    let api = pdfium(&guard)?;
     let document = open_pdf(api, &request.input_path)?;
     let page_count = unsafe { (api.get_page_count)(document) };
     if page_count <= 0 {

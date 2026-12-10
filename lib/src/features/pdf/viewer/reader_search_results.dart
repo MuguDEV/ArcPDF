@@ -6,15 +6,19 @@ class ReaderSearchResults extends StatelessWidget {
     super.key,
     required this.searcher,
     required this.query,
+    this.onSelected,
   });
 
   final PdfTextSearchSession searcher;
   final String query;
+  final ValueChanged<PdfTextSearchResult>? onSelected;
 
   @override
   Widget build(BuildContext context) => SafeArea(
         child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * .70,
+          height: onSelected == null
+              ? MediaQuery.sizeOf(context).height * .70
+              : null,
           child: ListenableBuilder(
             listenable: searcher,
             builder: (context, _) {
@@ -24,7 +28,9 @@ class ReaderSearchResults extends StatelessWidget {
               return Column(
                 children: [
                   ListTile(
-                    title: const Text('Search results'),
+                    title: onSelected == null
+                        ? const Text('Search results')
+                        : null,
                     subtitle: Text(
                         '${matches.length} ${matches.length == 1 ? 'match' : 'matches'}'),
                   ),
@@ -52,7 +58,14 @@ class ReaderSearchResults extends StatelessWidget {
                               ]),
                               maxLines: 3,
                               overflow: TextOverflow.ellipsis),
-                          onTap: () => Navigator.of(context).pop(match),
+                          onTap: () {
+                            final select = onSelected;
+                            if (select == null) {
+                              Navigator.of(context).pop(match);
+                            } else {
+                              select(match);
+                            }
+                          },
                         );
                       },
                     ),

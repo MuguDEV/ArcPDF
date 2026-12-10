@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:pdfrx/pdfrx.dart';
 
 import 'src/app.dart';
 import 'src/bootstrap.dart';
@@ -9,6 +12,7 @@ import 'src/shared/widgets/arc_pdf_mark.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isAndroid) Pdfrx.useProcessWidePdfiumGate = true;
   AppDiagnostics.instance.install();
 
   // Edge to Edge immersive look

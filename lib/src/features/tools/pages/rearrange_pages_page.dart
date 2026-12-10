@@ -32,6 +32,8 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
   List<_OrganizedPage> _pageOrder = [];
   final _selected = <_OrganizedPage>{};
   bool _saving = false;
+  bool _showGrid = true;
+  _OrganizedPage? _previewPage;
   int _loadGeneration = 0;
 
   @override
@@ -64,6 +66,7 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
       _document = null;
       _pageOrder = [];
       _selected.clear();
+      _previewPage = null;
     });
     await previous?.dispose();
     try {
@@ -171,15 +174,176 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
     });
   }
 
+  void _movePage(int from, int to) {
+    setState(() {
+      final page = _pageOrder.removeAt(from);
+      _pageOrder.insert(to, page);
+    });
+  }
+
+  Widget _pageMenu(_OrganizedPage page, int index) => PopupMenuButton<String>(
+        icon: const Icon(ArcIcons.menu),
+        tooltip: 'Actions for page ${index + 1}',
+        enabled: !_saving,
+        onSelected: (action) {
+          final currentIndex = _pageOrder.indexOf(page);
+          if (currentIndex < 0) return;
+          switch (action) {
+            case 'rotate':
+              _rotate(page);
+            case 'crop':
+              _crop(page);
+            case 'duplicate':
+              setState(
+                  () => _pageOrder.insert(currentIndex + 1, page.duplicate()));
+            case 'remove':
+              if (_pageOrder.length <= 1) return;
+              setState(() {
+                _pageOrder.remove(page);
+                _selected.remove(page);
+                if (_previewPage == page) _previewPage = null;
+              });
+            case 'earlier':
+              if (currentIndex > 0) _movePage(currentIndex, currentIndex - 1);
+            case 'later':
+              if (currentIndex < _pageOrder.length - 1) {
+                _movePage(currentIndex, currentIndex + 1);
+              }
+          }
+        },
+        itemBuilder: (_) => [
+          PopupMenuItem(
+              value: 'earlier',
+              enabled: index > 0,
+              child: const Text('Move earlier')),
+          PopupMenuItem(
+              value: 'later',
+              enabled: index + 1 < _pageOrder.length,
+              child: const Text('Move later')),
+          const PopupMenuItem(value: 'rotate', child: Text('Rotate clockwise')),
+          const PopupMenuItem(value: 'crop', child: Text('Crop margins')),
+          const PopupMenuItem(
+              value: 'duplicate', child: Text('Duplicate page')),
+          PopupMenuItem(
+              value: 'remove',
+              enabled: _pageOrder.length > 1,
+              child: const Text('Remove page')),
+        ],
+      );
+
+  Widget _pagePreview(_OrganizedPage page) => RepaintBoundary(
+        child: RotatedBox(
+          quarterTurns: page.turns,
+          child: PdfPageView(
+            document: _document,
+            pageNumber: page.originalIndex + 1,
+          ),
+        ),
+      );
+
+  Widget _buildPageGrid() {
+    if (_pageOrder.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final preview = _previewPage ?? _pageOrder.first;
+    return Row(
+      children: [
+        Expanded(
+          flex: 3,
+          child: GridView.builder(
+            padding: const EdgeInsets.all(16),
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 180,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 12,
+              mainAxisExtent: 184,
+            ),
+            itemCount: _pageOrder.length,
+            itemBuilder: (context, index) {
+              final page = _pageOrder[index];
+              return Material(
+                key: ObjectKey(page),
+                color: preview == page
+                    ? theme.colorScheme.secondaryContainer
+                    : theme.colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(16),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setState(() => _previewPage = page),
+                        child: Semantics(
+                          label: 'Preview page ${index + 1}',
+                          selected: preview == page,
+                          child: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: _pagePreview(page),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        Checkbox(
+                          semanticLabel: 'Select page ${index + 1}',
+                          value: _selected.contains(page),
+                          onChanged: (selected) => setState(() {
+                            if (selected == true) {
+                              _selected.add(page);
+                            } else {
+                              _selected.remove(page);
+                            }
+                          }),
+                        ),
+                        Expanded(
+                          child: Text('${index + 1}',
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                        _pageMenu(page, index),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+        const VerticalDivider(width: 1),
+        Expanded(
+          flex: 2,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                Expanded(child: _pagePreview(preview)),
+                const SizedBox(height: 8),
+                Text(
+                    'Page ${_pageOrder.indexOf(preview) + 1} · Source ${preview.originalIndex + 1}'),
+                if (preview.crop != fullPageCrop) const Text('Cropped'),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final canShowGrid = MediaQuery.sizeOf(context).width >= 880;
 
     return ToolScaffold(
       maxWidth: 880,
       appBar: AppBar(
         title: const Text('Organize pages'),
         actions: [
+          if (canShowGrid && _pageOrder.isNotEmpty)
+            IconButton(
+              tooltip: _showGrid ? 'Use page list' : 'Use page grid',
+              icon: Icon(_showGrid ? ArcIcons.listNumbers : ArcIcons.grid),
+              onPressed: () => setState(() => _showGrid = !_showGrid),
+            ),
           if (_pageOrder.isNotEmpty)
             PopupMenuButton<String>(
               tooltip: 'Page order actions',
@@ -217,150 +381,113 @@ class _RearrangePagesPageState extends State<RearrangePagesPage> {
                   )
                 : _document == null
                     ? const Center(child: CircularProgressIndicator())
-                    : ReorderableListView.builder(
-                        buildDefaultDragHandles: false,
-                        padding: const EdgeInsets.symmetric(
-                            vertical: 16, horizontal: 16),
-                        itemCount: _pageOrder.length,
-                        onReorderItem: (oldIndex, newIndex) {
-                          setState(() {
-                            final item = _pageOrder.removeAt(oldIndex);
-                            _pageOrder.insert(newIndex, item);
-                          });
-                        },
-                        proxyDecorator: (child, index, animation) {
-                          return AnimatedBuilder(
-                            animation: animation,
-                            builder: (BuildContext context, Widget? child) {
-                              final double animValue =
-                                  Curves.easeInOut.transform(animation.value);
-                              final double elevation =
-                                  lerpDouble(0, 8, animValue)!;
-                              return Material(
-                                elevation: elevation,
-                                color: Colors.transparent,
-                                shadowColor: Colors.black26,
-                                borderRadius: BorderRadius.circular(24),
+                    : canShowGrid && _showGrid
+                        ? _buildPageGrid()
+                        : ReorderableListView.builder(
+                            buildDefaultDragHandles: false,
+                            padding: const EdgeInsets.symmetric(
+                                vertical: 16, horizontal: 16),
+                            itemCount: _pageOrder.length,
+                            onReorderItem: _movePage,
+                            proxyDecorator: (child, index, animation) {
+                              return AnimatedBuilder(
+                                animation: animation,
+                                builder: (BuildContext context, Widget? child) {
+                                  final double animValue = Curves.easeInOut
+                                      .transform(animation.value);
+                                  final double elevation =
+                                      lerpDouble(0, 8, animValue)!;
+                                  return Material(
+                                    elevation: elevation,
+                                    color: Colors.transparent,
+                                    shadowColor: Colors.black26,
+                                    borderRadius: BorderRadius.circular(24),
+                                    child: child,
+                                  );
+                                },
                                 child: child,
                               );
                             },
-                            child: child,
-                          );
-                        },
-                        itemBuilder: (context, index) {
-                          final page = _pageOrder[index];
-                          final originalIndex = page.originalIndex;
-                          return Container(
-                            key: ObjectKey(page),
-                            margin: const EdgeInsets.only(bottom: 12.0),
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.surfaceContainerLow,
-                              borderRadius: BorderRadius.circular(24),
-                              border: Border.all(
-                                color: theme.colorScheme.outlineVariant
-                                    .withValues(alpha: 0.5),
-                                width: 1.0,
-                              ),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.all(12),
-                              child: Row(
-                                children: [
-                                  Checkbox(
-                                    semanticLabel: 'Select page ${index + 1}',
-                                    value: _selected.contains(page),
-                                    onChanged: (selected) => setState(() {
-                                      if (selected == true) {
-                                        _selected.add(page);
-                                      } else {
-                                        _selected.remove(page);
-                                      }
-                                    }),
+                            itemBuilder: (context, index) {
+                              final page = _pageOrder[index];
+                              final originalIndex = page.originalIndex;
+                              return Container(
+                                key: ObjectKey(page),
+                                margin: const EdgeInsets.only(bottom: 12.0),
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.surfaceContainerLow,
+                                  borderRadius: BorderRadius.circular(24),
+                                  border: Border.all(
+                                    color: theme.colorScheme.outlineVariant
+                                        .withValues(alpha: 0.5),
+                                    width: 1.0,
                                   ),
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(12),
-                                    child: SizedBox(
-                                      width: 60,
-                                      height: 80,
-                                      child: RotatedBox(
-                                        quarterTurns: page.turns,
-                                        child: PdfPageView(
-                                          document: _document,
-                                          pageNumber: originalIndex + 1,
-                                          alignment: Alignment.center,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 16),
-                                  Expanded(
-                                    child: Text(
-                                      'Page ${index + 1} · Source ${originalIndex + 1}${page.crop != fullPageCrop ? '\nCropped' : ''}',
-                                      style:
-                                          theme.textTheme.titleMedium?.copyWith(
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                  Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Row(
                                     children: [
-                                      PopupMenuButton<String>(
-                                        icon: const Icon(ArcIcons.menu),
-                                        tooltip:
-                                            'Actions for page ${index + 1}',
-                                        onSelected: (action) {
-                                          switch (action) {
-                                            case 'rotate':
-                                              _rotate(page);
-                                            case 'crop':
-                                              _crop(page);
-                                            case 'duplicate':
-                                              setState(() => _pageOrder.insert(
-                                                  _pageOrder.indexOf(page) + 1,
-                                                  page.duplicate()));
-                                            case 'remove':
-                                              setState(() {
-                                                _pageOrder.remove(page);
-                                                _selected.remove(page);
-                                              });
+                                      Checkbox(
+                                        semanticLabel:
+                                            'Select page ${index + 1}',
+                                        value: _selected.contains(page),
+                                        onChanged: (selected) => setState(() {
+                                          if (selected == true) {
+                                            _selected.add(page);
+                                          } else {
+                                            _selected.remove(page);
                                           }
-                                        },
-                                        itemBuilder: (_) => [
-                                          const PopupMenuItem(
-                                              value: 'rotate',
-                                              child: Text('Rotate clockwise')),
-                                          const PopupMenuItem(
-                                              value: 'crop',
-                                              child: Text('Crop margins')),
-                                          const PopupMenuItem(
-                                              value: 'duplicate',
-                                              child: Text('Duplicate page')),
-                                          PopupMenuItem(
-                                              value: 'remove',
-                                              enabled: _pageOrder.length > 1,
-                                              child: const Text('Remove page')),
-                                        ],
+                                        }),
                                       ),
-                                      const SizedBox(height: 4),
-                                      ReorderableDragStartListener(
-                                        index: index,
-                                        child: MouseRegion(
-                                          cursor: SystemMouseCursors.grab,
-                                          child: Icon(ArcIcons.drag,
-                                              color: theme
-                                                  .colorScheme.onSurfaceVariant
-                                                  .withValues(alpha: 0.5)),
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: SizedBox(
+                                          width: 60,
+                                          height: 80,
+                                          child: RotatedBox(
+                                            quarterTurns: page.turns,
+                                            child: PdfPageView(
+                                              document: _document,
+                                              pageNumber: originalIndex + 1,
+                                              alignment: Alignment.center,
+                                            ),
+                                          ),
                                         ),
+                                      ),
+                                      const SizedBox(width: 16),
+                                      Expanded(
+                                        child: Text(
+                                          'Page ${index + 1} · Source ${originalIndex + 1}${page.crop != fullPageCrop ? '\nCropped' : ''}',
+                                          style: theme.textTheme.titleMedium
+                                              ?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                      Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          _pageMenu(page, index),
+                                          const SizedBox(height: 4),
+                                          ReorderableDragStartListener(
+                                            index: index,
+                                            child: MouseRegion(
+                                              cursor: SystemMouseCursors.grab,
+                                              child: Icon(ArcIcons.drag,
+                                                  color: theme.colorScheme
+                                                      .onSurfaceVariant
+                                                      .withValues(alpha: 0.5)),
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
+                                ),
+                              );
+                            },
+                          ),
           ),
           SafeArea(
             child: Padding(

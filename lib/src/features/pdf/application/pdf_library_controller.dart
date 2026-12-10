@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -495,6 +496,40 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
   Future<bool> deleteFile(PdfFileItem item) =>
       _removeFile(item, deleteFromDisk: true);
 
+  static Future<bool> _matchesDuplicateIdentity(
+      String path, FileStat expected) async {
+    final type = await FileSystemEntity.type(path, followLinks: false);
+    if (type != FileSystemEntityType.file) return false;
+    final actual = await File(path).stat();
+    return actual.type == FileSystemEntityType.file &&
+        actual.size == expected.size &&
+        actual.modified == expected.modified &&
+        actual.changed == expected.changed;
+  }
+
+  static Future<({FileStat stat, Digest digest})?> _readDuplicateIdentity(
+      String path, PdfFileItem? scanned) async {
+    if (scanned == null) return null;
+    try {
+      if (await FileSystemEntity.type(path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        return null;
+      }
+      final file = File(path);
+      final stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file ||
+          stat.size != scanned.sizeBytes ||
+          stat.modified != scanned.lastModified) {
+        return null;
+      }
+      final digest = await sha256.bind(file.openRead()).first;
+      if (!await _matchesDuplicateIdentity(path, stat)) return null;
+      return (stat: stat, digest: digest);
+    } on FileSystemException {
+      return null;
+    }
+  }
+
   Future<DuplicateCleanupResult> keepOnlyDuplicate(
           PdfDuplicateGroup requestedGroup, String keepPath) =>
       _mutate(() async {
@@ -524,40 +559,47 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
           );
         }
 
-        final candidates = group.paths.where((path) => path != keepPath);
+        final candidates = group.paths
+            .where((path) =>
+                path != keepPath && requestedGroup.paths.contains(path))
+            .toSet();
         final scannedItems = {for (final item in state.items) item.path: item};
-        final results = await Future.wait(candidates.map((path) async {
+        final keeper =
+            await _readDuplicateIdentity(keepPath, scannedItems[keepPath]);
+        final deleted = <String>{};
+        final failed = <String>{};
+        var reclaimedFiles = 0;
+        if (keeper == null) {
+          return DuplicateCleanupResult(
+            deletedPaths: const {},
+            failedPaths: candidates,
+            reclaimedBytes: 0,
+          );
+        }
+
+        for (final path in candidates) {
           try {
             final type = await FileSystemEntity.type(path, followLinks: false);
             if (type == FileSystemEntityType.notFound) {
-              return (path: path, removed: true, reclaimed: false);
+              deleted.add(path);
+              continue;
             }
-            if (type != FileSystemEntityType.file) {
-              return (path: path, removed: false, reclaimed: false);
-            }
-            // A file may change after the scan. Never delete unless its scan
-            // identity still matches the size and modification timestamp.
-            final scanned = scannedItems[path];
-            final current = await File(path).stat();
-            if (scanned == null ||
-                current.size != scanned.sizeBytes ||
-                current.modified != scanned.lastModified) {
-              return (path: path, removed: false, reclaimed: false);
+            final candidate =
+                await _readDuplicateIdentity(path, scannedItems[path]);
+            if (candidate == null ||
+                candidate.digest != keeper.digest ||
+                !await _matchesDuplicateIdentity(keepPath, keeper.stat) ||
+                !await _matchesDuplicateIdentity(path, candidate.stat)) {
+              failed.add(path);
+              continue;
             }
             await File(path).delete();
-            return (path: path, removed: true, reclaimed: true);
+            deleted.add(path);
+            reclaimedFiles++;
           } on FileSystemException {
-            return (path: path, removed: false, reclaimed: false);
+            failed.add(path);
           }
-        }));
-        final deleted = {
-          for (final result in results)
-            if (result.removed) result.path,
-        };
-        final failed = {
-          for (final result in results)
-            if (!result.removed) result.path,
-        };
+        }
         if (deleted.isEmpty) {
           return DuplicateCleanupResult(
             deletedPaths: deleted,
@@ -623,8 +665,7 @@ class PdfLibraryController extends StateNotifier<PdfLibraryState> {
         return DuplicateCleanupResult(
           deletedPaths: deleted,
           failedPaths: failed,
-          reclaimedBytes: results.where((result) => result.reclaimed).length *
-              group.sizeBytes,
+          reclaimedBytes: reclaimedFiles * group.sizeBytes,
         );
       });
 

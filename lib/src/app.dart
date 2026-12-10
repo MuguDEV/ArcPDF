@@ -67,8 +67,7 @@ class _ArcPdfAppState extends ConsumerState<ArcPdfApp> {
       if (next) _requestBackgroundOcr();
     });
     // Turning OCR or background download on later also requests the module.
-    ref.listenManual<AppSettings>(settingsControllerProvider,
-        (previous, next) {
+    ref.listenManual<AppSettings>(settingsControllerProvider, (previous, next) {
       if (previous == null || !ref.read(onboardingCompletedProvider)) return;
       final enabledNow = (next.enableOcr && !previous.enableOcr) ||
           (next.ocrBackgroundDownload && !previous.ocrBackgroundDownload);
@@ -85,32 +84,30 @@ class _ArcPdfAppState extends ConsumerState<ArcPdfApp> {
       if (Platform.isAndroid) {
         try {
           final interrupted = await AndroidJobService.recover();
-          if (interrupted != null) {
-            final outputPath = interrupted.outputPath;
-            if (outputPath != null) {
-              final parent = Directory(p.dirname(outputPath));
-              if (await parent.exists()) {
-                await for (final entry in parent.list(followLinks: false)) {
-                  if (entry is Directory &&
-                      p.basename(entry.path).startsWith('.arcpdf_')) {
-                    await entry.delete(recursive: true);
-                  }
+          if (interrupted.isNotEmpty) {
+            for (final job in interrupted) {
+              final path = job.stagingPath;
+              if (path == null ||
+                  !p.basename(path).startsWith('.arcpdf_export_')) {
+                continue;
+              }
+              try {
+                if (await FileSystemEntity.type(path, followLinks: false) ==
+                    FileSystemEntityType.directory) {
+                  await Directory(path).delete(recursive: true);
                 }
+              } on FileSystemException {
+                // The staging directory may already be gone.
               }
             }
-            await AndroidJobService.finish();
-            await AppLogger.warning(
-              'Recovered an interrupted ${interrupted.title} job; temporary output was cleaned up',
-            );
+            await AndroidJobService.clearRecovery();
+            await AppLogger.warning('Recovered interrupted PDF operations');
             final context =
                 ref.read(intentServiceProvider).navigatorKey.currentContext;
             if (context != null && context.mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    '${interrupted.title} was interrupted. No partial output was kept.',
-                  ),
-                ),
+                const SnackBar(
+                    content: Text('A PDF operation was interrupted.')),
               );
             }
           }

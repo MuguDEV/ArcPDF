@@ -118,6 +118,22 @@ void main() {
     final selected =
         tester.widgetList<Checkbox>(find.byType(Checkbox)).toList();
     expect(selected.map((checkbox) => checkbox.value), [false, false, true]);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1100, 780);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Use page list'), findsOneWidget);
+    expect(find.byType(GridView), findsOneWidget);
+    expect(find.text('Page 1 · Source 1'), findsOneWidget);
+    await tester.tap(find.byTooltip('Actions for page 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Move later'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Use page list'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    expect(find.text('Extract selected pages (1)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
